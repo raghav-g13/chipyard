@@ -1,0 +1,20 @@
+# Site-specific overrides for sky130 on /nscratch/raghavgupta
+# Applied last via EXTRA_CONFS to override example configs
+
+# Tool versions (DDI251)
+synthesis.genus.version: "251"
+par.innovus.version: "251"
+
+# Thread limit (Innovus license allows 8 CPUs)
+vlsi.core.max_threads: 8
+
+# Technology paths
+technology.sky130:
+  sky130A: "/nscratch/raghavgupta/pdk/open_pdks-1.0.606/share/pdk/sky130A"
+  sram22_sky130_macros: "/nscratch/raghavgupta/sky130-flow/sram22_sky130_macros"
+  misc_tapeout_collateral: "/nscratch/raghavgupta/sky130-flow/cadence-skywater-130-pdk"
+  stdcell_library: "sky130_fd_sc_hd"
+  lvs_deck_sources: []
+  sky130_nda: "/dev/null"
+  sky130_cds: "/dev/null"
+  sky130_scl: "/dev/null"

@@ -1,0 +1,10 @@
+# Cadence environment for Ubuntu 24.04 hosts (a15, amd3, firesim1)
+# Genus/Innovus 25.1 from DDI251
+
+cadence.cadence_home: "/ecad/tools/cadence"
+cadence.CDS_LIC_FILE: "5280@bwrcflex-1.eecs.berkeley.edu:5280@bwrcflex-2.eecs.berkeley.edu"
+
+cadence.extra_env_vars:
+  - LD_LIBRARY_PATH: "/nscratch/raghavgupta/sky130-flow/cadence-libfix"
+  - LD_PRELOAD: "/lib/x86_64-linux-gnu/libstdc++.so.6"
+  - CDS_SKIP_OS_CHECK_ON_STARTUP: "1"
