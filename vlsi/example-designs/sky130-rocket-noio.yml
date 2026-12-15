@@ -1,0 +1,58 @@
+# Sky130RocketConfigNoIO design overrides
+# Larger Rocket with SerialTL, no IO cells, 25 MHz clock (was 5 MHz through m2-par-5)
+
+vlsi.inputs.clocks: [
+  {name: "clock", period: "40ns", uncertainty: "2ns", hold_uncertainty: "0.2ns"}
+]
+
+# Power spec
+vlsi.inputs.power_spec_mode: "auto"
+
+# Placement constraints — initial estimate, refine after elaboration
+vlsi.inputs.placement_constraints:
+  - path: "ChipTop"
+    type: toplevel
+    x: 0
+    y: 0
+    width: 4000
+    height: 3500
+    margins:
+      left: 10.12
+      right: 0
+      top: 10.88
+      bottom: 10.88
+
+  # dcache data array (sram22_512x64m4w8: 805.72 x 450.08)
+  - path: "ChipTop/system/tile_prci_domain/element_reset_domain_rockettile/dcache/data/rockettile_dcache_data_arrays_0/rockettile_dcache_data_arrays_0_ext/mem_0_0"
+    type: hardmacro
+    x: 50.0
+    y: 150.0
+    orientation: r90
+
+  # dcache tag array (sram22_64x24m4w8: 298.44 x 191.00)
+  - path: "ChipTop/system/tile_prci_domain/element_reset_domain_rockettile/dcache/rockettile_dcache_tag_array_0/rockettile_dcache_tag_array_0_ext/mem_0_0"
+    type: hardmacro
+    x: 50.0
+    y: 1050.0
+    orientation: r90
+
+  # icache data array 0 (sram22_512x32m4w8: 443.28 x 448.72)
+  - path: "ChipTop/system/tile_prci_domain/element_reset_domain_rockettile/frontend/icache/rockettile_icache_data_arrays_0_0/rockettile_icache_data_arrays_0_0_ext/mem_0_0"
+    type: hardmacro
+    x: 3100.0
+    y: 150.0
+    orientation: mx90
+
+  # icache data array 1 (sram22_512x32m4w8: 443.28 x 448.72)
+  - path: "ChipTop/system/tile_prci_domain/element_reset_domain_rockettile/frontend/icache/rockettile_icache_data_arrays_1_0/rockettile_icache_data_arrays_0_0_ext/mem_0_0"
+    type: hardmacro
+    x: 3100.0
+    y: 650.0
+    orientation: mx90
+
+  # icache tag array (sram22_64x22m4w22: 286.88 x 193.72)
+  - path: "ChipTop/system/tile_prci_domain/element_reset_domain_rockettile/frontend/icache/rockettile_icache_tag_array_0/rockettile_icache_tag_array_0_ext/mem_0_0"
+    type: hardmacro
+    x: 3100.0
+    y: 1150.0
+    orientation: mx90

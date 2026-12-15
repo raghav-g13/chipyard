@@ -1,0 +1,2 @@
+# PAR-only override: appended after the synthesized SDC, so it replaces the 38 ns clock with 40 ns.
+vlsi.inputs.custom_sdc_files: ["/nscratch/raghavgupta/sky130-flow/chipyard/vlsi/example-designs/sky130-rocket-noio-par40.sdc"]
