@@ -6,16 +6,15 @@ Full detail, results and open issues: `generators/bar-fetchers/STUDY.md`. Read i
 
 ## Environment
 
-Run these in every new shell, before any `make`, `cmake` or `sbt` (`env.sh` needs `conda` on PATH, e.g. from `~/miniforge3`):
+Run these in every new shell, before any `make`, `cmake` or `sbt` (`env.sh` needs `conda` on PATH):
 
 ```
-cd /scratch/raghavgupta/incremental-chipyard
+cd $CHIPYARD                      # root of your Chipyard checkout
 source env.sh                     # activates .conda-env: RISC-V toolchain, verilator, sbt/java
-export JAVA_TOOL_OPTIONS="-Xmx8G -Xss512M -Djava.io.tmpdir=$PWD/.java_tmp"     # big stack for MacroCompiler
+export JAVA_TOOL_OPTIONS="-Xmx8G -Xss512M"   # big stack for MacroCompiler
 ```
 
 - Test binaries build with CMake into `tests/build` (`cmake -S tests -B tests/build` if it is missing).
-- The `conda-reqs/` files carry local, uncommitted changes: leave them out of commits.
 
 ## Where things are
 
