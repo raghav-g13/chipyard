@@ -24,6 +24,8 @@ class WithStudyTilePortPrefetchers extends Config((site, here, up) => {
       master = StudyPrefetchingMasterPortParams(StudyTilePortPrefetcherKey, tp.crossingParams.master)))
     case tp: boom.v4.common.BoomTileAttachParams => tp.copy(crossingParams = tp.crossingParams.copy(
       master = StudyPrefetchingMasterPortParams(StudyTilePortPrefetcherKey, tp.crossingParams.master)))
+    case tp: boom.v5.common.BoomTileAttachParams => tp.copy(crossingParams = tp.crossingParams.copy(
+      master = StudyPrefetchingMasterPortParams(StudyTilePortPrefetcherKey, tp.crossingParams.master)))
     case other => other
   }
 })
@@ -51,6 +53,8 @@ class WithStudyNonblockingL1D(nMSHRs: Int = 8) extends Config((site, here, up) =
       dcache = tp.tileParams.dcache.map(_.copy(nMSHRs = nMSHRs))))
     case tp: boom.v4.common.BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(
       dcache = tp.tileParams.dcache.map(_.copy(nMSHRs = nMSHRs))))
+    case tp: boom.v5.common.BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(
+      dcache = tp.tileParams.dcache.map(_.copy(nMSHRs = nMSHRs))))
     case other => other
   }
 })
@@ -70,7 +74,21 @@ class WithTilesInCluster(clusterId: Int) extends Config((site, here, up) => {
       case tp: RocketTileAttachParams => tp.copy(crossingParams = fix(tp.crossingParams))
       case tp: boom.v3.common.BoomTileAttachParams => tp.copy(crossingParams = fix(tp.crossingParams))
       case tp: boom.v4.common.BoomTileAttachParams => tp.copy(crossingParams = fix(tp.crossingParams))
+      case tp: boom.v5.common.BoomTileAttachParams => tp.copy(crossingParams = fix(tp.crossingParams))
       case other => throw new Exception(s"WithTilesInCluster: unsupported tile $other")
     }
+  }
+})
+
+/** Turn off BOOM v5's own L1D prefetchers (the built-in next-line slot, L1DStreamFill and StreamFillPort) so a
+  * barf.study L1D prefetcher, or none, owns the L1D. The L1I prefetch (ICacheStreamFill) is left alone. */
+class WithoutBoomV5L1DPrefetchers extends Config((site, here, up) => {
+  case TilesLocated(loc) => up(TilesLocated(loc), site) map {
+    case tp: boom.v5.common.BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(
+      core = tp.tileParams.core.copy(
+        enablePrefetching    = false,
+        enableL1DStreamFill  = false,
+        enableStreamFillPort = false)))
+    case other => other
   }
 })

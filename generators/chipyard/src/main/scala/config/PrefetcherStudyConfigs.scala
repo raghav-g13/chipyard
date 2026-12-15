@@ -123,3 +123,82 @@ class StudyCoherenceNextLineQuadSmallBoomConfig extends Config(
   new chipyard.config.WithTilesInCluster(0) ++
   new boom.v3.common.WithNSmallBooms(4) ++
   new StudyHierarchy)
+
+// ------------------------------------------------------------------ BLOOM (BOOM v5 + MiracleGro)
+// BLOOM is MegaBoomMGBigCacheConfig (BoomConfigs.scala): a MegaBoom v5 core with the MiracleGro core features, a 256-bit
+// system bus and 64 GiB of DRAM. This setup keeps the clustered-coherency inclusive cache, so MiracleGro's L2 features
+// (RRIP, EarlyAcquire, ResponseBypass, L2PageAhead, L2 counters) are not included; see STUDY.md, BLOOM.
+// In the study bases BLOOM's own prefetchers are off (L1D next-line / L1DStreamFill / StreamFillPort, and StreamAhead
+// at the tile port) so the study slots own prefetching; the L1I prefetch is kept. TMA / trace instrumentation is
+// available (boom.v5.common.WithBoomTMACounters etc.) but off.
+
+/** BLOOM's core and memory-system half, shared by both study bases. Tiles are created InSubsystem. */
+class BloomCoreAndBus extends Config(
+  new chipyard.config.WithoutBoomV5L1DPrefetchers ++
+  new boom.v5.common.WithMiracleGro ++                         // MiracleGro core features
+  new chipyard.config.WithBoomMemIdPool ++                     // MiracleGro memory system: unique AXI ID per DRAM read
+  new chipyard.config.WithBoomLowLatencyMissPath ++            // MiracleGro memory system: BOOM MSHR flags + registered tile crossing
+  new boom.v5.common.WithNMegaBoomsBigCaches(1) ++
+  new chipyard.config.WithSystemBusWidth(256) ++
+  new freechips.rocketchip.subsystem.WithEdgeDataBits(256) ++
+  new freechips.rocketchip.subsystem.WithExtMemSize((1L << 30) * 64))
+
+/** Two levels, as BLOOM ships: L1 -> shared 1 MiB, 4-bank L2 (the LLC). Slots: L1D, and the tile port into the L2. */
+class StudyBaseBloomConfig extends Config(
+  new chipyard.config.WithStudyTilePortPrefetchers ++
+  new BloomCoreAndBus ++
+  new chipyard.config.WithInclusiveCacheWriteBytes(32) ++
+  new freechips.rocketchip.subsystem.WithNBanks(4) ++
+  new freechips.rocketchip.subsystem.WithInclusiveCache(capacityKB = 1024, nWays = 8) ++
+  new chipyard.config.AbstractConfig)
+
+/** Three levels, as the other study bases: L1 -> private 256 KiB cluster L2 -> shared 1 MiB, 4-bank L3.
+  * Slots: L1D, L2 (tile port), LLC (cluster port). */
+class StudyBaseBloom3LConfig extends Config(
+  new chipyard.config.WithStudyClusterPortPrefetchers ++
+  new chipyard.config.WithStudyTilePortPrefetchers ++
+  new chipyard.config.WithTilesInCluster(0) ++
+  new BloomCoreAndBus ++
+  new freechips.rocketchip.subsystem.WithInclusiveCacheLevel(3) ++
+  new freechips.rocketchip.subsystem.WithClusterInclusiveCache(0, capacityKB=256) ++
+  new freechips.rocketchip.subsystem.WithCluster(0) ++
+  new freechips.rocketchip.subsystem.WithClusterBanks(0) ++
+  new chipyard.config.WithInclusiveCacheWriteBytes(32) ++
+  new freechips.rocketchip.subsystem.WithNBanks(4) ++
+  new freechips.rocketchip.subsystem.WithInclusiveCache(capacityKB = 1024, nWays = 8) ++
+  new chipyard.config.AbstractConfig)
+
+/** Reference: BLOOM with its own prefetchers (L1D next-line + L1DStreamFill + StreamFillPort, StreamAhead into the
+  * L2), two levels, no instrumentation. Same as MegaBoomMGBigCacheConfig without the tracer and TMA devices. */
+class BloomReferenceConfig extends Config(
+  new chipyard.config.WithMiracleGro ++                        // MemIdPool + LowLatencyMissPath + StreamAhead
+  new boom.v5.common.WithMiracleGro ++
+  new boom.v5.common.WithNMegaBoomsBigCaches(1) ++
+  new chipyard.config.WithSystemBusWidth(256) ++
+  new freechips.rocketchip.subsystem.WithEdgeDataBits(256) ++
+  new chipyard.config.WithInclusiveCacheWriteBytes(32) ++
+  new freechips.rocketchip.subsystem.WithNBanks(4) ++
+  new freechips.rocketchip.subsystem.WithInclusiveCache(capacityKB = 1024, nWays = 8) ++
+  new freechips.rocketchip.subsystem.WithExtMemSize((1L << 30) * 64) ++
+  new chipyard.config.AbstractConfig)
+
+class StudyNextLineAllBloomConfig extends Config(
+  new WithStudyL2Prefetcher(NextLineParams()) ++
+  new WithStudyBoomL1DPrefetcher(NextLineParams()) ++
+  new StudyBaseBloomConfig)
+class StudyNextLineAllBloom3LConfig extends Config(
+  new WithStudyLLCPrefetcher(NextLineParams()) ++
+  new WithStudyL2Prefetcher(NextLineParams()) ++
+  new WithStudyBoomL1DPrefetcher(NextLineParams()) ++
+  new StudyBaseBloom3LConfig)
+
+class BertiL1DBloomConfig extends Config(new WithStudyBoomL1DPrefetcher(BertiParams()) ++ new StudyBaseBloomConfig)
+class IPCPL1DBloomConfig  extends Config(new WithStudyBoomL1DPrefetcher(IPCPParams())  ++ new StudyBaseBloomConfig)
+class BertiL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(BertiParams()) ++ new StudyBaseBloom3LConfig)
+
+/** DPC-4 stack on BLOOM, three levels: Berti at L1D, Pythia at L2, ANeLin at LLC. */
+class DPC4StackBloom3LConfig extends Config(
+  new WithStudyLLCPrefetcher(ANeLinParams(missLatencyThresh = 60)) ++
+  new WithStudyL2Prefetcher(PythiaParams()) ++
+  new WithStudyBoomL1DPrefetcher(BertiParams()) ++
+  new StudyBaseBloom3LConfig)
