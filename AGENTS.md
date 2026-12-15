@@ -11,11 +11,9 @@ Run these in every new shell, before any `make`, `cmake` or `sbt` (`env.sh` need
 ```
 cd /scratch/raghavgupta/incremental-chipyard
 source env.sh                     # activates .conda-env: RISC-V toolchain, verilator, sbt/java
-export FIRTOOL_BIN=/scratch/raghavgupta/v80-chipyard/.conda-env/bin/firtool   # CIRCT not installed in this checkout
 export JAVA_TOOL_OPTIONS="-Xmx8G -Xss512M -Djava.io.tmpdir=$PWD/.java_tmp"     # big stack for MacroCompiler
 ```
 
-- Pass `FIRTOOL_BIN=$FIRTOOL_BIN` to `make` (or put firtool on PATH).
 - Test binaries build with CMake into `tests/build` (`cmake -S tests -B tests/build` if it is missing).
 - The `conda-reqs/` files carry local, uncommitted changes: leave them out of commits.
 
@@ -61,7 +59,7 @@ class MyConfig extends Config(
 
 ```
 cd sims/verilator      # after the Environment steps
-make -j8 CONFIG=BertiL1DBloomConfig FIRTOOL_BIN=$FIRTOOL_BIN run-binary-fast BINARY=../../tests/build/pf-microbench.riscv LOADMEM=1
+make -j8 CONFIG=BertiL1DBloomConfig run-binary-fast BINARY=../../tests/build/pf-microbench.riscv LOADMEM=1
 ```
 
 - `make CONFIG=... firrtl`: quick elaboration check.
