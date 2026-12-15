@@ -18,7 +18,8 @@ import testchipip.serdes.{
 }
 import testchipip.soc.{WithNoScratchpads, WithOffchipBus, WithOffchipBusClient}
 
-class SoCConfigNoIO extends Config(
+// freqMHz must match the clock period in vlsi/example-designs: it sets the UART reset divisor and device-tree clocks
+class SoCConfigNoIO(freqMHz: Int = 25) extends Config(
   new chipyard.config.WithBroadcastManager ++
   new WithNoScratchpads ++
   new WithSerialTL(Seq(SerialTLParams(
@@ -34,7 +35,8 @@ class SoCConfigNoIO extends Config(
   ))) ++
   new WithNoMemPort ++
   new WithNMemoryChannels(1) ++
-  new chipyard.clocking.WithSingleClockBroadcastClockGenerator(freqMHz = 5) ++
+  new chipyard.clocking.WithSingleClockBroadcastClockGenerator(freqMHz = freqMHz) ++
+  new chipyard.config.WithUniformBusFrequencies(freqMHz) ++
   new WithOffchipBusClient(MBUS) ++
   new WithOffchipBus ++
   new WithExtMemSize(1L << 30) ++
