@@ -106,18 +106,18 @@ def last_error(*paths):
     return None
 
 
-def hammer(action, confs, rd, out, extra=()):
+def hammer(action, confs, rd, out, extra=(), obj=None):
     cmd = [f"{CONDA_BIN}/python", f"{HERE}/pf-vlsi", "-e", ENV_YML]
     for c in confs:
         cmd += ["-p", c]
-    return cmd + ["--obj_dir", rd, "-o", out, "--log", os.path.join(rd, f"hammer-{action}.log"), *extra, action]
+    return cmd + ["--obj_dir", obj or rd, "-o", out, "--log", os.path.join(rd, f"hammer-{action}.log"), *extra, action]
 
 
 def clocks_cfg(spec, elab):
     c = dict(CLOCK, **spec.get("clock", {}))
     names = spec.get("clock_ports") or (elab.get("chiptop_clocks") if spec["top"] == "ChipTop" else ["clock"])
-    return [{"name": n, "period": f"{c['period_ns']}ns", "uncertainty": f"{c['setup_unc_ns']}ns",
-             "hold_uncertainty": f"{c['hold_unc_ns']}ns"} for n in names]
+    defs = spec.get("clock_defs") or [{"name": n} for n in names]     # clock_defs: [{name, path}] when name != port
+    return [dict(d, period=f"{c['period_ns']}ns", uncertainty=f"{c['setup_unc_ns']}ns", hold_uncertainty=f"{c['hold_unc_ns']}ns") for d in defs]
 
 
 def parse_enter(path):
@@ -129,6 +129,9 @@ def parse_enter(path):
 
 # ---------------------------------------------------------------------------------------------- run kinds
 def run_syn(spec, rd, rec):
+    if spec.get("hier"):
+        return run_hier(spec, rd, rec)
+    rec["tool_dir"] = f"{rd}/syn-rundir"
     elab = read_json(f"{ELAB}/{spec['config']}/elab.json")
     if not elab:
         return 1, f"no elaboration for {spec['config']} (pf-study/elab/{spec['config']}/elab.json)"
@@ -143,6 +146,17 @@ def run_syn(spec, rd, rec):
         val = spec["boundary_opto"].split(":")[1]
         spec["boundary_opto"] = [{"module": m, "value": val} for m in sorted(set(slots.values()))]
     rec.update(extract=spec.get("extract"), boundary_opto=spec.get("boundary_opto"))
+    if spec.get("boundary_from"):        # {"run": <full-chip run id>, "slot": <slot>}: use that instance's extracted SDC
+        b = spec["boundary_from"]
+        src = f"{RUNS}/{b['run']}/syn-rundir/pfstudy/{b['slot']}.0.derived.ss_100C_1v60.setup_view.sdc"
+        sv = next(f for f in elab["rtl_files"] if os.path.basename(f) == f"{top}.sv")
+        r = subprocess.run(["/usr/bin/python3", "-I", f"{HERE}/sdc_port.py", src, sv, "-o", f"{rd}/boundary.sdc"], capture_output=True, text=True)
+        if r.returncode != 0:
+            return 1, f"boundary SDC: {r.stderr.strip()[-300:]}"
+        rec["boundary_sdc"] = json.loads(r.stderr.strip().splitlines()[-1])
+        spec["sdc_files"] = spec.get("sdc_files", []) + [f"{rd}/boundary.sdc"]
+        spec["clock_defs"] = [{"name": rec["boundary_sdc"]["clock"], "path": "clock"}]
+        rec.update(sdc_files=spec["sdc_files"], sdc_source=f"derived from {b['run']} {b['slot']} instance")
     cfg = {
         "synthesis.inputs.top_module": top,
         "synthesis.inputs.input_files": elab["rtl_files"],
@@ -177,6 +191,9 @@ def run_syn(spec, rd, rec):
 
 
 def run_par(spec, rd, rec):
+    if spec.get("hier"):
+        return run_hier(spec, rd, rec)
+    rec["tool_dir"] = f"{rd}/par-rundir"
     syn_rd = f"{RUNS}/{spec['syn_from']}"
     syn_out = f"{syn_rd}/syn-rundir/syn-output-full.json"
     if not os.path.exists(syn_out):
@@ -194,6 +211,39 @@ def run_par(spec, rd, rec):
     pd = f"{rd}/par-rundir"
     if rc != 0 or not os.path.exists(f"{pd}/par-output-full.json"):
         return rc or 1, last_error(f"{pd}/innovus.log", f"{rd}/par.log") or "place-and-route did not finish"
+    return 0, None
+
+
+def run_hier(spec, rd, rec):
+    """One step of a Hammer bottom-up (ILM) flow. All steps of a group share one obj_dir, pf-study/runs/<group>.obj,
+    because Hammer keeps syn-<module>/ and par-<module>/ side by side; each step still has its own run directory for
+    its logs and run.json, and only ever writes its own syn-<module>/ or par-<module>/.
+      hier: {group, step: block-syn | block-par | top-syn, conf: <hierarchical config json>, children: [modules]}"""
+    h, mod = spec["hier"], spec["top"]
+    obj = f"{RUNS}/{h['group']}.obj"
+    os.makedirs(obj, exist_ok=True)
+    elab = read_json(f"{ELAB}/{spec['config']}/elab.json")
+    if h["step"] == "block-syn":
+        rec["tool_dir"] = f"{obj}/syn-{mod}"
+        rc = timed("syn", hammer(f"syn-{mod}", BASE_CONFS + [elab["sram_libs"], h["conf"]], rd, f"{rd}/syn-hammer-out.json", obj=obj), rd, rec)
+        ok = os.path.exists(f"{obj}/syn-{mod}/syn-output-full.json")
+    elif h["step"] == "block-par":
+        rec["tool_dir"] = f"{obj}/par-{mod}"
+        rc = timed("syn-to-par", hammer("syn-to-par", [f"{obj}/syn-{mod}/syn-output-full.json"], rd, f"{obj}/par-{mod}-input.json", obj=obj), rd, rec)
+        if rc == 0:
+            rc = timed("par", hammer(f"par-{mod}", [f"{obj}/par-{mod}-input.json"], rd, f"{rd}/par-hammer-out.json", obj=obj), rd, rec)
+        ok = os.path.exists(f"{obj}/par-{mod}/par-output-full.json")
+    elif h["step"] == "top-syn":
+        rec["tool_dir"] = f"{obj}/syn-{mod}"
+        kids = [f"{obj}/par-{c}/par-output-full.json" for c in h["children"]]
+        rc = timed("hier-par-to-syn", hammer("hier-par-to-syn", kids, rd, f"{obj}/syn-{mod}-input.json", obj=obj), rd, rec)
+        if rc == 0:
+            rc = timed("syn", hammer(f"syn-{mod}", [f"{obj}/syn-{mod}-input.json"], rd, f"{rd}/syn-hammer-out.json", obj=obj), rd, rec)
+        ok = os.path.exists(f"{obj}/syn-{mod}/syn-output-full.json")
+    else:
+        return 1, f"unknown hier step {h['step']}"
+    if rc != 0 or not ok:
+        return rc or 1, last_error(f"{rec['tool_dir']}/genus.log", f"{rec['tool_dir']}/innovus.log", f"{rd}/syn.log", f"{rd}/par.log") or "step produced no output"
     return 0, None
 
 
@@ -270,6 +320,25 @@ def ssh(host, cmd, timeout=60, capture=True):
     return subprocess.run(["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host, cmd], timeout=timeout, **io)
 
 
+_mem_cache = {}
+
+
+def mem_ok(host, need_gb, reserved):
+    """A run that declares mem_gb starts only where that much memory, plus 100 GB of headroom for the host's other
+    users and what running big jobs are still expected to claim, is available."""
+    if not need_gb:
+        return True
+    t, avail = _mem_cache.get(host, (0, 0))
+    if time.time() - t > 60:
+        try:
+            out = ssh(host, "free -g | awk '/^Mem/{print $7}'", timeout=30).stdout.strip()
+            avail = int(out)
+        except (subprocess.TimeoutExpired, ValueError):
+            avail = 0
+        _mem_cache[host] = (time.time(), avail)
+    return avail - reserved.get(host, 0) >= need_gb + 100
+
+
 def reap_dead(runs):
     """Mark runs whose launcher process is gone (host reboot, kill -9) as failed."""
     for host in SLOTS:
@@ -307,6 +376,14 @@ def cmd_sched(a):
         used = {h: sum(1 for r in runs.values() if r["status"] == "running" and r["host"] == h) +
                 sum(1 for v in launched.values() if v[0] == h) for h in SLOTS}
         specs = [s for s in (read_json(p) for p in glob.glob(f"{QUEUE}/*.json")) if s]
+        # Memory still to be claimed by big runs that have not reached their peak yet: a run declares mem_gb, and
+        # until it has been going for two hours the part it has not yet allocated is held back from the host.
+        reserved = {}
+        for r in runs.values():
+            if r["status"] == "running" and r.get("mem_gb"):
+                age = (dt.datetime.now() - dt.datetime.fromisoformat(r["started"])).total_seconds()
+                if age < 7200:
+                    reserved[r["host"]] = reserved.get(r["host"], 0) + r["mem_gb"] * (1 - age / 7200)
         for spec in sorted(specs, key=lambda s: (s.get("priority", 5), s["queued"])):
             rid, sp = spec["run_id"], f"{QUEUE}/{spec['run_id']}.json"
             if rid in runs or rid in launched:
@@ -322,7 +399,7 @@ def cmd_sched(a):
                 continue
             if spec["kind"] == "elab" and time.time() - last_elab < 60:
                 continue
-            host = next((h for h in spec["hosts"] if used.get(h, 99) < SLOTS.get(h, 0)), None)
+            host = next((h for h in spec["hosts"] if used.get(h, 99) < SLOTS.get(h, 0) and mem_ok(h, spec.get("mem_gb", 0), reserved)), None)
             if not host:
                 continue
             dst = f"{QUEUE}/dispatched/{rid}.json"
@@ -338,6 +415,7 @@ def cmd_sched(a):
                 print(f"{now()} could not launch {rid} on {host}; will retry", flush=True)
                 continue
             launched[rid] = (host, time.time())
+            reserved[host] = reserved.get(host, 0) + spec.get("mem_gb", 0)
             used[host] += 1
             if spec["kind"] == "elab":
                 last_elab = time.time()

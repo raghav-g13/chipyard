@@ -18,7 +18,7 @@ P=/nscratch/raghavgupta/sky130-flow/chipyard/vlsi/pf-study
 python3 -I $P/specs.py wave1 > /tmp/w1.json && python3 -I $P/pf.py add /tmp/w1.json   # queue runs
 tmux new -s pfsched "SSH_AUTH_SOCK=$SSH_AUTH_SOCK python3 -I $P/pf.py sched 2>&1 | tee -a /nscratch/raghavgupta/sky130-flow/pf-study/logs/sched.log"
 python3 -I $P/pf.py status                                                            # what is running
-sqlite3 -header -column /nscratch/raghavgupta/sky130-flow/pf-study/runs-db/runs.sqlite "select * from run_summary"
+python3 -I $P/collect.py -q "select * from run_summary"                               # database query
 ```
 
 Run one scheduler only, on a15. It starts jobs over SSH on a15 (8 slots), firesim1 (7) and amd3 (10), honours

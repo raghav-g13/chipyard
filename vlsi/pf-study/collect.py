@@ -5,8 +5,8 @@ Every run leaves pf-study/runs/<run_id>/run.json (written by pf.py) plus the too
 only writer of pf-study/runs-db/: it rebuilds runs.sqlite from scratch into a temp file and renames it into place,
 then exports each table as CSV. Safe to run at any time, from any host; the scheduler runs it every few minutes.
 
-  python3 -I collect.py            rebuild
-  sqlite3 -header -column runs.sqlite "select * from run_summary"
+  python3 -I collect.py                                  rebuild
+  python3 -I collect.py -q "select * from run_summary"   query (no sqlite3 CLI on these hosts)
 
 Report parsers follow sky130-flow/runs-db/build_db.py (which this does not touch or import).
 """
@@ -87,10 +87,13 @@ def hms(s):
 
 def sdc_targets(txt):
     out = {}
-    m = re.search(r'create_clock -name "?(\S+?)"? -period ([\d.]+)', txt) or re.search(r'create_clock .*?-period ([\d.]+).*?-name "?(\S+?)"?[\s\]]', txt)
+    m = re.search(r"^create_clock\b.*$", txt, re.M)
     if m:
-        a, b = m.group(1), m.group(2)
-        out["clock"], out["period_ns"] = (a, float(b)) if re.fullmatch(r"[\d.]+", b) else (b, float(a))
+        per, name = re.search(r"-period\s+([\d.]+)", m.group(0)), re.search(r"-name\s+\"?([\w\[\]./]+)", m.group(0))
+        if per:
+            out["period_ns"] = float(per.group(1))
+        if name:
+            out["clock"] = name.group(1)
     for kind in ("setup", "hold"):
         m = re.search(rf"set_clock_uncertainty -{kind} ([\d.]+)", txt)
         if m:
@@ -225,13 +228,13 @@ def artifacts_of(r, rd):
     for s in r.get("steps", []):
         arts[f"log_{s['name']}"] = s["log"]
     if kind == "syn":
-        sd = f"{rd}/syn-rundir"
+        sd = r.get("tool_dir") or f"{rd}/syn-rundir"
         arts.update({"netlist": f"{sd}/{top}.mapped.v", "sdc": f"{sd}/{top}.mapped.sdc", "sdf": f"{sd}/{top}.mapped.sdf", "genus_log": f"{sd}/genus.log",
                      "syn_tcl": f"{sd}/syn.tcl", "final_rpt": f"{sd}/reports/final.rpt", "qor_rpt": f"{sd}/reports/final_qor.rpt",
                      "area_rpt": f"{sd}/reports/final_area.rpt", "gates_rpt": f"{sd}/reports/final_gates.rpt", "db_final": f"{sd}/pre_run_genus",
                      "hammer_output": f"{sd}/syn-output-full.json", "boundary_extract": f"{sd}/pfstudy", "run_config": f"{rd}/run-config.json"})
     elif kind == "par":
-        pd = f"{rd}/par-rundir"
+        pd = r.get("tool_dir") or f"{rd}/par-rundir"
         arts.update({"def": f"{pd}/{top}.def", "gds": f"{pd}/{top}.gds", "netlist_lvs": f"{pd}/{top}.lvs.v", "netlist_sim": f"{pd}/{top}.sim.v",
                      "sdf": f"{pd}/{top}.par.sdf", "spef_ss": f"{pd}/{top}.ss_100C_1v60.par.spef", "db_final": f"{pd}/post_write_design",
                      "innovus_log": f"{pd}/innovus.log", "par_tcl": f"{pd}/par.tcl", "floorplan_tcl": f"{pd}/floorplan.tcl",
@@ -270,7 +273,7 @@ def main():
             wall = (dt.datetime.now() - dt.datetime.fromisoformat(r["started"])).total_seconds()
         met, ver, t, sdc = {}, None, {}, None
         if kind == "syn":
-            sd = f"{rd}/syn-rundir"
+            sd = r.get("tool_dir") or f"{rd}/syn-rundir"
             met, ver = syn_metrics(r, sd)
             sdc = f"{sd}/{top}.mapped.sdc"
             t = sdc_targets(read(sdc))
@@ -279,7 +282,7 @@ def main():
                 t = sdc_targets(read(sdc))
             mm = re.search(r"set_analysis_view -setup \{ (\S+) \} -hold \{ ([^}]*)\}", read(f"{sd}/mmmc.tcl"))
         elif kind == "par":
-            pd = f"{rd}/par-rundir"
+            pd = r.get("tool_dir") or f"{rd}/par-rundir"
             met, ver = par_metrics(pd, top)
             mmmc = read(f"{pd}/mmmc.tcl")
             mm = re.search(r"set_analysis_view -setup \{ (\S+) \} -hold \{ ([^}]*)\}", mmmc)
@@ -324,5 +327,19 @@ def main():
     print(f"wrote {DB_DIR}/runs.sqlite ({len(recs)} runs)")
 
 
+def query(sql):
+    """Print a query as an aligned table (there is no sqlite3 command-line tool on these hosts)."""
+    con = sqlite3.connect(f"file:{DB_DIR}/runs.sqlite?mode=ro", uri=True)
+    cur = con.execute(sql)
+    rows = [[c[0] for c in cur.description]] + [["" if v is None else str(v) for v in r] for r in cur]
+    w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    for r in rows:
+        print("  ".join(v.ljust(w[i]) for i, v in enumerate(r)).rstrip())
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    if len(sys.argv) > 2 and sys.argv[1] == "-q":
+        query(sys.argv[2])
+    else:
+        main()
