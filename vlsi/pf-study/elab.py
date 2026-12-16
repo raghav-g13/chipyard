@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""elab.py CONFIG: elaborate one Chipyard config for the prefetcher synthesis study. Run once per CONFIG.
+"""elab.py CONFIG [flops]: elaborate one Chipyard config for the prefetcher synthesis study. Run once per CONFIG.
+
+With `flops` (after the plain elaboration): same RTL, written to pf-study/elab/<CONFIG>+flops/, but every memory
+that would be smaller as flip-flops than as its macro(s) is left as a register array.
 
 Writes pf-study/elab/<CONFIG>/:
   elab.json        what synthesis runs need: RTL file list, SRAM libraries, clock ports, prefetcher modules
@@ -117,6 +120,37 @@ def lib_entries(name, base):
     return out
 
 
+def flop_module(m):
+    """Synthesizable <mem>_ext: a register array with registered read addresses (what a SyncReadMem is without a macro)."""
+    aw, w, d, g = max(1, (m["depth"] - 1).bit_length()), m["width"], m["depth"], m["mask_gran"]
+    decl, body, n = [], [f"  reg [{w - 1}:0] ram [0:{d - 1}];"], {"read": 0, "write": 0, "rw": 0}
+
+    def write(en, addr, data, mask, masked):
+        if not masked:
+            return [f"    if ({en}) ram[{addr}] <= {data};"]
+        return [f"    if ({en} && {mask}[{i}]) ram[{addr}][{i * g + g - 1}:{i * g}] <= {data}[{i * g + g - 1}:{i * g}];" for i in range(w // g)]
+
+    for p in m["conf_ports"]:
+        kind, masked = {"mwrite": "write", "mrw": "rw"}.get(p, p), p.startswith("m")
+        i = n[kind]
+        n[kind] += 1
+        if kind == "read":
+            P = f"R{i}"
+            decl += [f"input [{aw - 1}:0] {P}_addr", f"input {P}_en", f"input {P}_clk", f"output [{w - 1}:0] {P}_data"]
+            body += [f"  reg [{aw - 1}:0] {P}_addr_q;", f"  always @(posedge {P}_clk) if ({P}_en) {P}_addr_q <= {P}_addr;", f"  assign {P}_data = ram[{P}_addr_q];"]
+        elif kind == "write":
+            P = f"W{i}"
+            decl += [f"input [{aw - 1}:0] {P}_addr", f"input {P}_en", f"input {P}_clk", f"input [{w - 1}:0] {P}_data"] + ([f"input [{w // g - 1}:0] {P}_mask"] if masked else [])
+            body += [f"  always @(posedge {P}_clk) begin"] + write(f"{P}_en", f"{P}_addr", f"{P}_data", f"{P}_mask", masked) + ["  end"]
+        else:
+            P = f"RW{i}"
+            decl += [f"input [{aw - 1}:0] {P}_addr", f"input {P}_en", f"input {P}_clk", f"input {P}_wmode", f"input [{w - 1}:0] {P}_wdata",
+                     f"output [{w - 1}:0] {P}_rdata"] + ([f"input [{w // g - 1}:0] {P}_wmask"] if masked else [])
+            body += [f"  reg [{aw - 1}:0] {P}_addr_q;", f"  always @(posedge {P}_clk) begin", f"    if ({P}_en && !{P}_wmode) {P}_addr_q <= {P}_addr;"]
+            body += write(f"{P}_en && {P}_wmode", f"{P}_addr", f"{P}_wdata", f"{P}_wmask", masked) + ["  end", f"  assign {P}_rdata = ram[{P}_addr_q];"]
+    return f"module {m['name']}(\n  " + ",\n  ".join(decl) + "\n);\n" + "\n".join(body) + "\nendmodule\n\n"
+
+
 def find_slots(node, path, parent_mod, out):
     name, mod = node["instance_name"], node["module_name"]
     p = path + [name]
@@ -136,17 +170,26 @@ def find_slots(node, path, parent_mod, out):
 
 def main():
     config = sys.argv[1]
+    variant = sys.argv[2] if len(sys.argv) > 2 else None
     ln = f"chipyard.harness.TestHarness.{config}"
-    gen, out = f"{VLSI}/generated-src/{ln}", f"{ELAB}/{config}"
+    gen, out = f"{VLSI}/generated-src/{ln}", f"{ELAB}/{config}" + (f"+{variant}" if variant else "")
     if os.path.exists(f"{out}/elab.json"):
-        print(f"{config} already elaborated")
+        print(f"{os.path.basename(out)} already elaborated")
         return
     os.makedirs(ELAB, exist_ok=True)
     os.mkdir(out)           # fails if another elaboration of this CONFIG started: one writer per generated-src dir
-    os.makedirs(f"{out}/make-objdir")
-    open(f"{out}/make-objdir/hammer.d", "w").close()
-
-    sh(f"make -C {VLSI} CONFIG={config} tech_name=sky130 OBJ_DIR={out}/make-objdir HAMMER_D_DEPS= {gen}/{ln}.top.f {gen}/{ln}.top.mems.conf")
+    flops = set()
+    if variant == "flops":
+        # Same RTL as the plain elaboration (make is not run again); only the memory mapping differs. A memory becomes
+        # flip-flops when that is smaller than the macro(s) the plain elaboration gave it.
+        base = json.load(open(f"{ELAB}/{config}/elab.json"))
+        flops = {m["name"] for m in base["mems"] if m["depth"] * m["width"] * FLOP_BIT_UM2 < m["macro_area_um2"]}
+    elif variant:
+        sys.exit(f"unknown variant {variant}")
+    else:
+        os.makedirs(f"{out}/make-objdir")
+        open(f"{out}/make-objdir/hammer.d", "w").close()
+        sh(f"make -C {VLSI} CONFIG={config} tech_name=sky130 OBJ_DIR={out}/make-objdir HAMMER_D_DEPS= {gen}/{ln}.top.f {gen}/{ln}.top.mems.conf")
 
     conf = f"{gen}/{ln}.top.mems.conf"
     mems = parse_mems(conf)
@@ -159,6 +202,9 @@ def main():
         spec = []
         for m in mems:
             single = len(m["conf_ports"]) == 1 and m["conf_ports"][0] in ("rw", "mrw")
+            if m["name"] in flops:
+                m["mapping"], m["macro"] = "flops", None
+                continue
             if single and m["name"] not in forced:
                 m["mapping"], m["macro"] = "sram22", None
                 continue
@@ -188,6 +234,11 @@ def main():
         for m in mems:
             if m["macro"]:
                 f.write(wrapper(m, f"{out}/macros/{m['macro']}/{m['macro']}.v"))
+        if flops:
+            f.write("\n// ---- memories left as flip-flops (smaller than their macro) ----\n")
+            for m in mems:
+                if m["mapping"] == "flops":
+                    f.write(flop_module(m))
 
     memv = open(f"{out}/top.mems.v").read()
     used = sorted(set(re.findall(r"^\s*((?:sram22|pfm)_\w+)\s+\w+\s*\(", memv, re.M)))
@@ -226,7 +277,7 @@ def main():
 
     ports = re.search(r"^module ChipTop\((.*?)\);", open(f"{gen}/gen-collateral/ChipTop.sv").read(), re.M | re.S).group(1)
     all_clocks = re.findall(r"input\s+(\w*(?:clock|TCK)\w*)\s*[,/]", ports)
-    elab = {"config": config, "long_name": ln, "gen_dir": gen, "rtl_files": rtl, "sram_libs": f"{out}/sram-libs.json",
+    elab = {"config": config, "variant": variant, "long_name": ln, "gen_dir": gen, "rtl_files": rtl, "sram_libs": f"{out}/sram-libs.json",
             "chiptop_clocks": [c for c in all_clocks if c == "clock_uncore"] or all_clocks[:1], "chiptop_clock_inputs": all_clocks,
             "slots": hier["slots"], "blocks": hier["blocks"], "macros_used": used, "mems": mems, "macro_insts": hier["macro_insts"],
             "study_log": [x.strip() for x in open(f"{gen}/{ln}.chisel.log") if "[barf.study]" in x]}

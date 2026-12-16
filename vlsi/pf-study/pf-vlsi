@@ -6,6 +6,8 @@ config (written by pf.py). With no pfstudy keys this behaves exactly like the st
 
   pfstudy.boundary_opto: [{module: <module name glob>, value: true|false|strict_no}, ...]
       Per-module Genus boundary optimization, set right after elaboration.
+  pfstudy.floorplan_def: <DEF file>   (with env PFSTUDY_FLOORPLAN_DEF=1)
+      Physical synthesis reads this floorplan instead of running Hammer's predict_floorplan.
   pfstudy.pre_generic_tcl / pfstudy.post_map_tcl: [<tcl file>, ...]
       Files sourced before syn_generic / after syn_map (used by the incremental-swap experiments).
 """
@@ -51,9 +53,23 @@ def pf_post_map(x: HammerTool) -> bool:
     return True
 
 
+def pf_read_floorplan(x: HammerTool) -> bool:
+    """Replaces Hammer's predict_floorplan: physical synthesis on a floorplan we supply (pfstudy.floorplan_def)."""
+    x.append(f'''
+set_db invs_temp_dir temp_invs
+set_db innovus_executable {x.get_setting("par.innovus.innovus_bin")}
+set_db predict_floorplan_enable_during_generic false
+set_db physical_force_predict_floorplan false
+puts "PFSTUDY: read_def {x.get_setting("pfstudy.floorplan_def")}"
+read_def {x.get_setting("pfstudy.floorplan_def")}
+''')
+    return True
+
+
 class PFDriver(CLIDriver):
     def get_extra_synthesis_hooks(self) -> List[HammerToolHookAction]:
-        return [
+        fp = [HammerTool.make_replacement_hook("predict_floorplan", pf_read_floorplan)] if self.pf_floorplan else []
+        return fp + [
             HammerTool.make_post_insertion_hook("init_environment", pf_boundary_opto),
             HammerTool.make_pre_insertion_hook("syn_generic", pf_pre_generic),
             HammerTool.make_post_insertion_hook("syn_map", pf_post_map),
@@ -61,6 +77,10 @@ class PFDriver(CLIDriver):
 
     def get_extra_par_hooks(self) -> List[HammerToolHookAction]:
         return [HammerTool.make_removal_hook("place_bumps")]
+
+
+    # Hooks are built before the tool object exists, so this one switch is read from the environment (pf.py sets it).
+    pf_floorplan = bool(__import__("os").environ.get("PFSTUDY_FLOORPLAN_DEF"))
 
 
 if __name__ == '__main__':

@@ -43,6 +43,7 @@ def main():
     ap.add_argument("--util", type=float, default=0.45, help="target standard-cell utilization of their band")
     ap.add_argument("--channel", type=float, default=30.0, help="routing channel between macros and rows, um")
     ap.add_argument("--stats", action="store_true", help="print a summary to stderr")
+    ap.add_argument("--def", dest="def_out", help="also write the floorplan as DEF (die, rows, fixed macros) for Genus read_def")
     a = ap.parse_args()
 
     elab = json.load(open(f"{ELAB}/{a.config}/elab.json"))
@@ -75,6 +76,20 @@ def main():
     height = snap_up(y + row_h + ch + MARGIN["top"], SITE_H)
     top = {"path": a.top, "type": "toplevel", "x": 0, "y": 0, "width": width, "height": height, "margins": MARGIN}
     json.dump([top] + out, sys.stdout, indent=1)
+    if a.def_out:
+        u = lambda v: int(round(v * 1000))      # DEF database units: 1000 per micron, as the sky130 tech LEF
+        x0, x1 = snap_up(MARGIN["left"], SITE_W), width - MARGIN["right"]
+        ncol = int((x1 - x0) / SITE_W)
+        y, rows = snap_up(MARGIN["bottom"], SITE_H), []
+        while y + SITE_H <= height - MARGIN["top"] + 1e-6:
+            rows.append(f"ROW ROW_{len(rows)} unithd {u(x0)} {u(y)} {'N' if len(rows) % 2 == 0 else 'FS'} DO {ncol} BY 1 STEP {u(SITE_W)} 0 ;")
+            y = round(y + SITE_H, 3)
+        with open(a.def_out, "w") as f:
+            f.write(f'VERSION 5.8 ;\nDIVIDERCHAR "/" ;\nBUSBITCHARS "[]" ;\nDESIGN {a.top} ;\nUNITS DISTANCE MICRONS 1000 ;\n'
+                    f"DIEAREA ( 0 0 ) ( {u(width)} {u(height)} ) ;\n" + "\n".join(rows) + f"\nCOMPONENTS {len(out)} ;\n")
+            for m in out:
+                f.write(f" - {m['path'].split('/', 1)[1]} {m['master']} + FIXED ( {u(m['x'])} {u(m['y'])} ) N ;\n")
+            f.write("END COMPONENTS\nEND DESIGN\n")
     if a.stats:
         print(f"{a.config} {a.top}: die {width:.0f} x {height:.0f} um = {width * height / 1e6:.1f} mm2; {len(macros)} macros "
               f"{sum(m['w'] * m['h'] for m in macros) / 1e6:.1f} mm2; standard-cell band {std_h:.0f} um tall for {a.std_area_mm2} mm2 "

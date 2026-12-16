@@ -120,6 +120,26 @@ def clocks_cfg(spec, elab):
     return [dict(d, period=f"{c['period_ns']}ns", uncertainty=f"{c['setup_unc_ns']}ns", hold_uncertainty=f"{c['hold_unc_ns']}ns") for d in defs]
 
 
+def std_area_mm2(run_id):
+    """Standard-cell area of a finished synthesis run: total cell area minus macros (Genus final_gates.rpt)."""
+    r = read_json(f"{RUNS}/{run_id}/run.json") or {}
+    txt = open(f"{r.get('tool_dir') or RUNS + '/' + run_id + '/syn-rundir'}/reports/final_gates.rpt").read()
+    area = {k: float(a) for k, a in re.findall(r"^(timing_model|total)\s+\d+\s+([\d.]+)", txt, re.M)}
+    return round((area["total"] - area.get("timing_model", 0.0)) / 1e6, 3)
+
+
+def auto_floorplan(edir, top, inst, fp, rd, rec, def_out=None):
+    """Run floorplan.py; fp = {std_area_mm2 | from_run, util}. Returns (placement constraints, error)."""
+    std = fp["std_area_mm2"] if "std_area_mm2" in fp else std_area_mm2(fp["from_run"])
+    cmd = ["/usr/bin/python3", "-I", f"{HERE}/floorplan.py", edir, "--top", top, "--inst", inst, "--std-area-mm2", str(std),
+           "--util", str(fp.get("util", 0.45)), "--stats"] + (["--def", def_out] if def_out else [])
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        return None, f"floorplan: {r.stderr.strip()[-300:]}"
+    rec["floorplan_note"] = r.stderr.strip()
+    return json.loads(r.stdout), None
+
+
 def parse_enter(path):
     env = tool_env()
     for k, v in re.findall(r'^export (\w+)="([^"]*)"', open(path).read(), re.M):
@@ -132,9 +152,10 @@ def run_syn(spec, rd, rec):
     if spec.get("hier"):
         return run_hier(spec, rd, rec)
     rec["tool_dir"] = f"{rd}/syn-rundir"
-    elab = read_json(f"{ELAB}/{spec['config']}/elab.json")
+    edir = spec.get("elab") or spec["config"]          # "elab": "<CONFIG>+flops" selects a memory-mapping variant
+    elab = read_json(f"{ELAB}/{edir}/elab.json")
     if not elab:
-        return 1, f"no elaboration for {spec['config']} (pf-study/elab/{spec['config']}/elab.json)"
+        return 1, f"no elaboration for {edir} (pf-study/elab/{edir}/elab.json)"
     slots = {s["slot"]: s["module"] for s in elab["slots"]}
     top = spec["top"]
     if top.startswith("slot:"):          # the prefetcher module sitting in that slot of this config
@@ -170,10 +191,21 @@ def run_syn(spec, rd, rec):
         "pfstudy.pre_generic_tcl": spec.get("pre_generic_tcl", []),
         "pfstudy.post_map_tcl": spec.get("post_map_tcl", []),
     }
+    env = tool_env()
+    if spec.get("floorplan"):            # {"std_area_mm2": X, "util": U}: physical synthesis on an automatic floorplan
+        inst = next((s["inst"] for s in elab["slots"] if s["module"] == top), "ChipTop")
+        place, err = auto_floorplan(edir, top, inst, spec["floorplan"], rd, rec, def_out=f"{rd}/floorplan.def")
+        if err:
+            return 1, err
+        cfg["vlsi.inputs.placement_constraints"] = place
+        cfg["pfstudy.floorplan_def"] = f"{rd}/floorplan.def"
+        cfg["par.innovus.innovus_bin"] = "/ecad/tools/cadence/DDI/DDI251/bin/innovus"
+        env["PFSTUDY_FLOORPLAN_DEF"] = "1"
+        rec["floorplan_note"] = r.stderr.strip()
     cfg.update(spec.get("settings", {}))
     write_json(f"{rd}/run-config.json", cfg)
     confs = BASE_CONFS + [elab["sram_libs"]] + spec.get("confs", []) + [f"{rd}/run-config.json"]
-    rc = timed("syn", hammer("syn", confs, rd, f"{rd}/syn-hammer-out.json"), rd, rec)
+    rc = timed("syn", hammer("syn", confs, rd, f"{rd}/syn-hammer-out.json"), rd, rec, env=env)
     sd = f"{rd}/syn-rundir"
     netlist = f"{sd}/{top}.mapped.v"
     if rc != 0 or not (os.path.exists(netlist) and os.path.getsize(netlist) > 0):
@@ -204,6 +236,15 @@ def run_par(spec, rd, rec):
     cfg = {"vlsi.inputs.custom_sdc_files": spec.get("sdc_files", [])}
     if spec.get("placement"):
         cfg["vlsi.inputs.placement_constraints"] = spec["placement"]
+    if spec.get("floorplan"):            # {"util": U}: automatic floorplan sized from the synthesis run's own area
+        syn = read_json(f"{syn_rd}/run.json")
+        edir, top = syn.get("elab") or syn["config"], syn["top"]
+        elab = read_json(f"{ELAB}/{edir}/elab.json")
+        inst = next((s["inst"] for s in elab["slots"] if s["module"] == top), "ChipTop")
+        place, err = auto_floorplan(edir, top, inst, dict({"from_run": spec["syn_from"]}, **spec["floorplan"]), rd, rec)
+        if err:
+            return 1, err
+        cfg["vlsi.inputs.placement_constraints"] = place
     cfg.update(spec.get("settings", {}))
     write_json(f"{rd}/run-config.json", cfg)
     confs = [f"{rd}/par-input.json"] + spec.get("confs", []) + [f"{rd}/run-config.json"]
@@ -248,9 +289,10 @@ def run_hier(spec, rd, rec):
 
 
 def run_elab(spec, rd, rec):
-    cmd = f"{CONDA_BIN}/python {HERE}/elab.py {spec['config']}"
+    var = spec.get("variant")
+    cmd = f"{CONDA_BIN}/python {HERE}/elab.py {spec['config']}" + (f" {var}" if var else "")
     rc = timed("elab", cmd, rd, rec, shell=True)
-    if rc != 0 or not os.path.exists(f"{ELAB}/{spec['config']}/elab.json"):
+    if rc != 0 or not os.path.exists(f"{ELAB}/{spec['config']}" + (f"+{var}" if var else "") + "/elab.json"):
         return rc or 1, last_error(f"{rd}/elab.log") or "elaboration failed"
     return 0, None
 

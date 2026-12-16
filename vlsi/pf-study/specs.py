@@ -54,5 +54,31 @@ def wave1():
     return out
 
 
+def flops():
+    """Sensitivity check: the naive out-of-context runs again with memories as flip-flops wherever that is smaller."""
+    out = []
+    for n, (slot, fam, cfg) in ALL.items():
+        out.append({"run_id": f"elabflops-{cfg}", "kind": "elab", "config": cfg, "variant": "flops", "top": "ChipTop", "technique": "elab-flops",
+                    "after": [f"elab-{cfg}"], "hosts": ["a15"], "priority": 1})
+        out.append({"run_id": f"ooc-naive-flops-{n}", "kind": "syn", "technique": "ooc-naive-flops", "config": cfg, "elab": f"{cfg}+flops",
+                    "top": f"slot:{slot}", "prefetcher": n, "family": fam, "slot": slot, "clock_ports": ["clock"],
+                    "sdc_files": [f"{HERE}/sdc/ooc_io50.sdc"], "sdc_source": "naive: 50% IO budget", "after": [f"elabflops-{cfg}"], "hosts": SMALL,
+                    "priority": 1, "notes": "As ooc-naive, but memories smaller as flip-flops than as macros are flip-flops."})
+    return out
+
+
+def small():
+    """Reduced-cache design for the physical runs: logical synthesis, then place-and-route on an automatic floorplan."""
+    c = "DPC4StackBloom3LSmallCacheConfig"
+    return [
+        chip("small-syn", c, "topdown", BASES["DPC4StackBloom3LConfig"], mem_gb=150, hosts=SMALL, priority=1,
+             notes="Reduced-cache base (128 KiB L2, 512 KiB L3) for physical runs."),
+        {"run_id": "small-par", "kind": "par", "technique": "par", "config": c, "top": "ChipTop", "prefetcher": BASES["DPC4StackBloom3LConfig"],
+         "slot": "all", "syn_from": "small-syn", "floorplan": {"util": 0.45}, "settings": {"par.inputs.gds_merge": False}, "after": ["small-syn"],
+         "mem_gb": 100, "hosts": ["firesim1", "a15", "amd3"], "priority": 1,
+         "notes": "Automatic floorplan (floorplan.py), best effort. No GDS merge: estimated macros have no layout."},
+    ]
+
+
 if __name__ == "__main__":
-    json.dump({"elab": elab, "wave1": wave1}[sys.argv[1]](), sys.stdout, indent=1)
+    json.dump({"elab": elab, "wave1": wave1, "flops": flops, "small": small}[sys.argv[1]](), sys.stdout, indent=1)
