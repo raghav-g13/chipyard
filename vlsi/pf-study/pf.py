@@ -208,7 +208,6 @@ def run_syn(spec, rd, rec):
         cfg["pfstudy.floorplan_def"] = f"{rd}/floorplan.def"
         cfg["par.innovus.innovus_bin"] = "/ecad/tools/cadence/DDI/DDI251/bin/innovus"
         env["PFSTUDY_FLOORPLAN_DEF"] = "1"
-        rec["floorplan_note"] = r.stderr.strip()
     cfg.update(spec.get("settings", {}))
     write_json(f"{rd}/run-config.json", cfg)
     confs = BASE_CONFS + [elab["sram_libs"]] + spec.get("confs", []) + [f"{rd}/run-config.json"]
@@ -262,32 +261,102 @@ def run_par(spec, rd, rec):
     return 0, None
 
 
+def hier_conf(spec, elab, edir, rd):
+    """Hammer hierarchical (bottom-up ILM) configuration for one group: ChipTop over hier.blocks. Each block is
+    constrained like an out-of-context run: hier.sdc = "naive" (50% IO budget) or {"run": R} (the slot's boundary
+    SDC extracted from full-chip run R). Deterministic, so every step of the group regenerates the same file."""
+    h = spec["hier"]
+    c = dict(CLOCK, **spec.get("clock", {}))
+    clk = lambda **d: dict(d, period=f"{c['period_ns']}ns", uncertainty=f"{c['setup_unc_ns']}ns", hold_uncertainty=f"{c['hold_unc_ns']}ns")  # noqa: E731
+    rtl = elab["rtl_files"]
+    if spec.get("rtl") == "hoist":
+        fx = read_json(f"{ELAB}/{edir}/rtlfix.json")
+        rtl = [fx["files"].get(f, f) for f in rtl]
+    slot_of = {s_["module"]: s_["slot"] for s_ in elab["slots"]}
+    cons = []
+    for m in h["blocks"]:
+        if h.get("sdc", "naive") == "naive":
+            cons.append({m: {"vlsi.inputs.clocks": [clk(name="clock")], "vlsi.inputs.custom_sdc_files": [f"{HERE}/sdc/ooc_io50.sdc"]}})
+            continue
+        src = f"{RUNS}/{h['sdc']['run']}/syn-rundir/pfstudy/{slot_of[m]}.0.derived.ss_100C_1v60.setup_view.sdc"
+        sv = next(f for f in elab["rtl_files"] if os.path.basename(f) == f"{m}.sv")
+        r = subprocess.run(["/usr/bin/python3", "-I", f"{HERE}/sdc_port.py", src, sv, "-o", f"{rd}/boundary-{m}.sdc"], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"boundary SDC for {m}: {r.stderr.strip()[-300:]}")
+        name = json.loads(r.stderr.strip().splitlines()[-1])["clock"]
+        cons.append({m: {"vlsi.inputs.clocks": [clk(name=name, path="clock")], "vlsi.inputs.custom_sdc_files": [f"{rd}/boundary-{m}.sdc"]}})
+    top_place = [{"path": "ChipTop", "type": "toplevel", "x": 0, "y": 0, "width": 10000, "height": 10000,
+                  "margins": {"left": 0, "right": 0, "top": 0, "bottom": 0}}]
+    cons.append({"ChipTop": {"vlsi.inputs.clocks": [clk(name=n) for n in elab["chiptop_clocks"]], "vlsi.inputs.custom_sdc_files": [],
+                             "vlsi.inputs.placement_constraints": top_place}})
+    cfg = {
+        "vlsi.inputs.hierarchical.config_source": "manual",
+        "vlsi.inputs.hierarchical.top_module": "ChipTop",
+        "vlsi.inputs.hierarchical.manual_modules": [{"ChipTop": h["blocks"]}],
+        "vlsi.inputs.hierarchical.constraints": cons,
+        "synthesis.inputs.top_module": "ChipTop",
+        "synthesis.inputs.input_files": rtl,
+        "vlsi.inputs.power_spec_mode": "auto",
+        "vlsi.inputs.placement_constraints": top_place,
+        "par.inputs.gds_merge": False,          # estimated macros have no layout
+        "pfstudy.boundary_opto": [], "pfstudy.pre_generic_tcl": [], "pfstudy.post_map_tcl": [],
+    }
+    cfg.update(spec.get("settings", {}))
+    write_json(f"{rd}/hier-conf.json", cfg)
+    return f"{rd}/hier-conf.json"
+
+
 def run_hier(spec, rd, rec):
-    """One step of a Hammer bottom-up (ILM) flow. All steps of a group share one obj_dir, pf-study/runs/<group>.obj,
-    because Hammer keeps syn-<module>/ and par-<module>/ side by side; each step still has its own run directory for
-    its logs and run.json, and only ever writes its own syn-<module>/ or par-<module>/.
-      hier: {group, step: block-syn | block-par | top-syn, conf: <hierarchical config json>, children: [modules]}"""
+    """One step of a Hammer bottom-up (ILM) flow. Every step has its own obj_dir (its run directory), like a flat
+    run; steps are chained through Hammer's output JSON files, which hold absolute paths.
+      hier: {step: block-syn | block-par | top-syn, blocks: [all block modules of the group], sdc: "naive" | {run},
+             syn_from: <block-syn run> (block-par), children: [block-par runs] (top-syn), util: floorplan utilization}"""
     h, mod = spec["hier"], spec["top"]
-    obj = f"{RUNS}/{h['group']}.obj"
-    os.makedirs(obj, exist_ok=True)
-    elab = read_json(f"{ELAB}/{spec['config']}/elab.json")
+    edir = spec.get("elab") or spec["config"]
+    elab = read_json(f"{ELAB}/{edir}/elab.json")
     if h["step"] == "block-syn":
-        rec["tool_dir"] = f"{obj}/syn-{mod}"
-        rc = timed("syn", hammer(f"syn-{mod}", BASE_CONFS + [elab["sram_libs"], h["conf"]], rd, f"{rd}/syn-hammer-out.json", obj=obj), rd, rec)
-        ok = os.path.exists(f"{obj}/syn-{mod}/syn-output-full.json")
+        rec["tool_dir"] = f"{rd}/syn-{mod}"
+        conf = hier_conf(spec, elab, edir, rd)
+        rc = timed("syn", hammer(f"syn-{mod}", BASE_CONFS + [elab["sram_libs"], conf], rd, f"{rd}/syn-hammer-out.json"), rd, rec)
+        ok = os.path.exists(f"{rd}/syn-{mod}/syn-output-full.json")
     elif h["step"] == "block-par":
-        rec["tool_dir"] = f"{obj}/par-{mod}"
-        rc = timed("syn-to-par", hammer("syn-to-par", [f"{obj}/syn-{mod}/syn-output-full.json"], rd, f"{obj}/par-{mod}-input.json", obj=obj), rd, rec)
+        rec["tool_dir"] = f"{rd}/par-{mod}"
+        src = f"{RUNS}/{h['syn_from']}/syn-{mod}/syn-output-full.json"
+        if not os.path.exists(src):
+            return 1, f"{src} missing"
+        inst = next((s_["inst"] for s_ in elab["slots"] + elab["blocks"] if s_["module"] == mod), None)
+        place, err = auto_floorplan(edir, mod, inst, {"from_run": h["syn_from"], "util": h.get("util", 0.45)}, rd, rec)
+        if err:
+            return 1, err
+        write_json(f"{rd}/par-place.json", {"vlsi.inputs.placement_constraints": place})
+        rc = timed("syn-to-par", hammer("syn-to-par", [src], rd, f"{rd}/par-input.json"), rd, rec)
         if rc == 0:
-            rc = timed("par", hammer(f"par-{mod}", [f"{obj}/par-{mod}-input.json"], rd, f"{rd}/par-hammer-out.json", obj=obj), rd, rec)
-        ok = os.path.exists(f"{obj}/par-{mod}/par-output-full.json")
+            rc = timed("par", hammer(f"par-{mod}", [f"{rd}/par-input.json", f"{rd}/par-place.json"], rd, f"{rd}/par-hammer-out.json"), rd, rec)
+        ok = os.path.exists(f"{rd}/par-{mod}/par-output-full.json")
     elif h["step"] == "top-syn":
-        rec["tool_dir"] = f"{obj}/syn-{mod}"
-        kids = [f"{obj}/par-{c}/par-output-full.json" for c in h["children"]]
-        rc = timed("hier-par-to-syn", hammer("hier-par-to-syn", kids, rd, f"{obj}/syn-{mod}-input.json", obj=obj), rd, rec)
+        rec["tool_dir"] = f"{rd}/syn-{mod}"
+        outs = []
+        for c in h["children"]:
+            cr = read_json(f"{RUNS}/{c}/run.json") or {}
+            outs.append(f"{RUNS}/{c}/par-{cr.get('top')}/par-output-full.json")
+        missing = [o for o in outs if not os.path.exists(o)]
+        if missing:
+            return 1, f"missing block results: {missing}"
+        # Hammer's hier-par-to-syn keeps only the last -p file's ILM list, so hand it the other blocks' ILMs explicitly
+        others = [i for o in outs[:-1] for i in read_json(o)["par.outputs.output_ilms"]]
+        write_json(f"{rd}/sibling-ilms.json", {"vlsi.inputs.ilms": others})
+        rc = timed("hier-par-to-syn", hammer("hier-par-to-syn", [outs[-1], f"{rd}/sibling-ilms.json"], rd, f"{rd}/syn-input.json"), rd, rec)
         if rc == 0:
-            rc = timed("syn", hammer(f"syn-{mod}", [f"{obj}/syn-{mod}-input.json"], rd, f"{rd}/syn-hammer-out.json", obj=obj), rd, rec)
-        ok = os.path.exists(f"{obj}/syn-{mod}/syn-output-full.json")
+            rc = timed("syn", hammer(f"syn-{mod}", [f"{rd}/syn-input.json"], rd, f"{rd}/syn-hammer-out.json"), rd, rec)
+        ok = os.path.exists(f"{rd}/syn-{mod}/syn-output-full.json")
+        if rc == 0 and ok:
+            sd = rec["tool_dir"]
+            specs = " ".join("{%s %s}" % (s_["inst"].split("/", 1)[1], s_["slot"]) for s_ in elab["slots"])
+            with open(f"{sd}/pfstudy_extract.tcl", "w") as f:
+                f.write(f"read_db {sd}/pre_run_genus\nset pf_extract_specs {{ {specs} }}\n"
+                        f"if {{[catch {{source {HERE}/tcl/pf_extract.tcl}} e]}} {{ puts \"PFSTUDY-ERROR: $e\" }}\nquit\n")
+            env = parse_enter(f"{sd}/enter")
+            timed("extract", [env["GENUS_BIN"], "-no_gui", "-batch", "-files", "pfstudy_extract.tcl", "-log", "pfstudy_extract"], sd, rec, env=env)
     else:
         return 1, f"unknown hier step {h['step']}"
     if rc != 0 or not ok:

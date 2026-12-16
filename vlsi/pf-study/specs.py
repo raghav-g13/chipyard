@@ -5,6 +5,7 @@
   wave1   base runs, ground truth, naive out-of-context
   wave2   out-of-context with boundary constraints extracted from base-B-h and base-S-h2
   inc     incremental pilot: swap a separately synthesized prefetcher into a finished full-chip database
+  ilmA    Hammer bottom-up flow, run A: the three prefetchers of the DPC4 stack as blocks (syn, PAR, ILM), then ChipTop
 Full-chip runs carry the suffix -h: they use the rewritten LSU and TLToAXI4 ("rtl": "hoist", see README).
 Fields are documented in README.md. Module names are resolved at run time from each config's elab.json
 ("slot:L1D", extract "slots", boundary_opto "slots:false"), so everything can be queued up front.
@@ -115,5 +116,27 @@ def inc():
     return out
 
 
+def ilm(tag="ilmA", sdc="naive"):
+    """Bottom-up ILM flow on the DPC4 stack. sdc: "naive" (50% IO budget) or {"run": <full-chip run>} for extracted
+    boundary constraints. Run ids: <tag>-syn-<Module>, <tag>-par-<Module>, <tag>-top."""
+    cfg = "DPC4StackBloom3LConfig"
+    blocks = {"BertiPrefetcher": ("Berti", "L1D"), "PythiaPrefetcher": ("Pythia", "L2"), "ANeLinPrefetcher": ("ANeLin", "LLC")}
+    what = "naive 50% IO budget" if sdc == "naive" else f"boundary constraints from {sdc['run']}"
+    deps = [f"elab-{cfg}"] + ([] if sdc == "naive" else [sdc["run"]])
+    out, pars = [], []
+    for m, (n, slot) in blocks.items():
+        base = {"config": cfg, "top": m, "prefetcher": n, "family": n, "slot": slot, "rtl": "hoist", "hosts": SMALL, "priority": 1}
+        out.append(dict(base, run_id=f"{tag}-syn-{m}", kind="syn", technique=f"{tag}-block-syn", after=deps,
+                        hier={"step": "block-syn", "blocks": list(blocks), "sdc": sdc}, notes=f"ILM block synthesis, {what}."))
+        out.append(dict(base, run_id=f"{tag}-par-{m}", kind="par", technique=f"{tag}-block-par", after=[f"{tag}-syn-{m}"],
+                        hier={"step": "block-par", "blocks": list(blocks), "syn_from": f"{tag}-syn-{m}", "util": 0.45},
+                        notes="ILM block place-and-route on an automatic floorplan; writes the ILM."))
+        pars.append(f"{tag}-par-{m}")
+    out.append({"run_id": f"{tag}-top", "kind": "syn", "technique": f"{tag}-top", "config": cfg, "top": "ChipTop", "prefetcher": BASES[cfg],
+                "family": None, "slot": "all", "rtl": "hoist", "hier": {"step": "top-syn", "blocks": list(blocks), "children": pars},
+                "after": pars, "hosts": BIG, "mem_gb": 120, "priority": 2, "notes": f"ChipTop synthesis over the three prefetcher ILMs ({what})."})
+    return out
+
+
 if __name__ == "__main__":
-    json.dump({"elab": elab, "wave1": wave1, "wave2": wave2, "inc": inc, "flops": flops, "small": small}[sys.argv[1]](), sys.stdout, indent=1)
+    json.dump({"elab": elab, "wave1": wave1, "wave2": wave2, "inc": inc, "ilmA": ilm, "flops": flops, "small": small}[sys.argv[1]](), sys.stdout, indent=1)
