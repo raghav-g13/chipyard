@@ -26,7 +26,7 @@ export JAVA_TOOL_OPTIONS="-Xmx8G -Xss512M"   # big stack for MacroCompiler
 
 ## Using a prefetcher
 
-Stack slot fragments on a base config. Each takes one `*Params` from the catalog (`NextLineParams`, `IPCPParams`, `BertiParams`, `EDPParams`, `BingoParams`, `MLOPParams`, `BOPParams`, `AMPMParams`, `SPPParams`, `SPPPPFParams`, `PythiaParams`, `ANeLinParams`, `BingoPlusParams`):
+Stack slot fragments on a base config. Each takes one `*Params` from the catalog (`NextLineParams`, `IPStrideParams`, `IPCPParams`, `BertiParams`, `GBertiParams`, `BertiGOParams`, `EDPParams`, `SMSParams`, `BingoParams`, `MLOPParams`, `BOPParams`, `AMPMParams`, `SPPParams`, `SPPPPFParams`, `PythiaParams`, `ANeLinParams`, `BingoPlusParams`):
 
 ```scala
 class MyConfig extends Config(
@@ -43,7 +43,7 @@ class MyConfig extends Config(
 | `StudyBaseRocketConfig` | Rocket | 3 | L1D, L2, LLC |
 | `StudyBaseLargeBoomV3Config` / `V4` | Large BOOM | 3 | L1D, L2, LLC |
 
-`BloomReferenceConfig` is BLOOM with its own prefetchers, for comparison. Named single-slot and stack configs (e.g. `BertiL1DBloomConfig`, `DPC4StackBloom3LConfig`, `PythiaL2RocketConfig`) are listed in STUDY.md, "Using it".
+`BloomReferenceConfig` is BLOOM with its own prefetchers, for comparison. Family-step configs are named `<Design>L1D{Rocket,Bloom,Bloom3L}Config` (BOP, MLOP, SMS, Bingo, Berti, GBerti, BertiGO, IPStride, IPStrideSkipZero, IPCP), plus `BOPL2…`/`MLOPL2…`. Other named single-slot and stack configs (e.g. `BertiL1DBloomConfig`, `DPC4StackBloom3LConfig`, `PythiaL2RocketConfig`) are listed in STUDY.md, "Using it".
 
 ## Gotchas
 

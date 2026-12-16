@@ -202,3 +202,38 @@ class DPC4StackBloom3LConfig extends Config(
   new WithStudyL2Prefetcher(PythiaParams()) ++
   new WithStudyBoomL1DPrefetcher(BertiParams()) ++
   new StudyBaseBloom3LConfig)
+
+// ------------------------------------------------------------------ family steps
+// Each family step in the same slot so a family can be compared one step at a time:
+//   BOP -> MLOP, SMS -> Bingo, Berti -> GBerti -> BertiGO, IPStride -> IPCP.
+// Every step has an L1D config on Rocket, BLOOM and BLOOM 3-level; BOP and MLOP also have L2 configs.
+// BOP prints a designed-for warning at L1D, MLOP at L2. IPStrideSkipZero = IPCP-style zero-stride handling.
+// Some names already exist above (e.g. BertiL1DRocketConfig) and are not repeated.
+class BOPL1DRocketConfig extends Config(new WithStudyRocketL1DPrefetcher(BOPParams()) ++ new StudyBaseRocketConfig)
+class SMSL1DRocketConfig extends Config(new WithStudyRocketL1DPrefetcher(SMSParams()) ++ new StudyBaseRocketConfig)
+class GBertiL1DRocketConfig extends Config(new WithStudyRocketL1DPrefetcher(GBertiParams()) ++ new StudyBaseRocketConfig)
+class BertiGOL1DRocketConfig extends Config(new WithStudyRocketL1DPrefetcher(BertiGOParams()) ++ new StudyBaseRocketConfig)
+class IPStrideL1DRocketConfig extends Config(new WithStudyRocketL1DPrefetcher(IPStrideParams()) ++ new StudyBaseRocketConfig)
+class IPStrideSkipZeroL1DRocketConfig extends Config(new WithStudyRocketL1DPrefetcher(IPStrideParams(skipZeroStride = true)) ++ new StudyBaseRocketConfig)
+class MLOPL2RocketConfig extends Config(new WithStudyL2Prefetcher(MLOPParams()) ++ new StudyBaseRocketConfig)
+class BOPL1DBloomConfig extends Config(new WithStudyBoomL1DPrefetcher(BOPParams()) ++ new StudyBaseBloomConfig)
+class MLOPL1DBloomConfig extends Config(new WithStudyBoomL1DPrefetcher(MLOPParams()) ++ new StudyBaseBloomConfig)
+class SMSL1DBloomConfig extends Config(new WithStudyBoomL1DPrefetcher(SMSParams()) ++ new StudyBaseBloomConfig)
+class BingoL1DBloomConfig extends Config(new WithStudyBoomL1DPrefetcher(BingoParams()) ++ new StudyBaseBloomConfig)
+class GBertiL1DBloomConfig extends Config(new WithStudyBoomL1DPrefetcher(GBertiParams()) ++ new StudyBaseBloomConfig)
+class BertiGOL1DBloomConfig extends Config(new WithStudyBoomL1DPrefetcher(BertiGOParams()) ++ new StudyBaseBloomConfig)
+class IPStrideL1DBloomConfig extends Config(new WithStudyBoomL1DPrefetcher(IPStrideParams()) ++ new StudyBaseBloomConfig)
+class IPStrideSkipZeroL1DBloomConfig extends Config(new WithStudyBoomL1DPrefetcher(IPStrideParams(skipZeroStride = true)) ++ new StudyBaseBloomConfig)
+class BOPL2BloomConfig extends Config(new WithStudyL2Prefetcher(BOPParams()) ++ new StudyBaseBloomConfig)
+class MLOPL2BloomConfig extends Config(new WithStudyL2Prefetcher(MLOPParams()) ++ new StudyBaseBloomConfig)
+class BOPL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(BOPParams()) ++ new StudyBaseBloom3LConfig)
+class MLOPL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(MLOPParams()) ++ new StudyBaseBloom3LConfig)
+class SMSL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(SMSParams()) ++ new StudyBaseBloom3LConfig)
+class BingoL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(BingoParams()) ++ new StudyBaseBloom3LConfig)
+class GBertiL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(GBertiParams()) ++ new StudyBaseBloom3LConfig)
+class BertiGOL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(BertiGOParams()) ++ new StudyBaseBloom3LConfig)
+class IPStrideL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(IPStrideParams()) ++ new StudyBaseBloom3LConfig)
+class IPStrideSkipZeroL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(IPStrideParams(skipZeroStride = true)) ++ new StudyBaseBloom3LConfig)
+class IPCPL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(IPCPParams()) ++ new StudyBaseBloom3LConfig)
+class BOPL2Bloom3LConfig extends Config(new WithStudyL2Prefetcher(BOPParams()) ++ new StudyBaseBloom3LConfig)
+class MLOPL2Bloom3LConfig extends Config(new WithStudyL2Prefetcher(MLOPParams()) ++ new StudyBaseBloom3LConfig)
