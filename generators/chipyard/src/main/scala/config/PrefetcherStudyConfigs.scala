@@ -250,3 +250,27 @@ class EDPL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(EDPParam
 class AMPML2Bloom3LConfig extends Config(new WithStudyL2Prefetcher(AMPMParams()) ++ new StudyBaseBloom3LConfig)
 class SPPL2Bloom3LConfig extends Config(new WithStudyL2Prefetcher(SPPParams(SPPConfig.spp.copy(issueLowTier = true))) ++ new StudyBaseBloom3LConfig)
 class PythiaL2Bloom3LConfig extends Config(new WithStudyL2Prefetcher(PythiaParams()) ++ new StudyBaseBloom3LConfig)   // FLAG: PC-free features
+
+// Reduced-cache BLOOM 3-level, for physical runs only. Same core, L1 caches, bus and prefetcher slots as
+// StudyBaseBloom3LConfig; the cluster L2 is 128 KiB (was 256 KiB) and the L3 is one 512 KiB bank (was four 1 MiB
+// banks). In sky130 the full L3 alone is about 250 mm2 of SRAM macros, which makes a full-chip layout impractical.
+class StudyBaseBloom3LSmallCacheConfig extends Config(
+  new chipyard.config.WithStudyClusterPortPrefetchers ++
+  new chipyard.config.WithStudyTilePortPrefetchers ++
+  new chipyard.config.WithTilesInCluster(0) ++
+  new BloomCoreAndBus ++
+  new freechips.rocketchip.subsystem.WithInclusiveCacheLevel(3) ++
+  new freechips.rocketchip.subsystem.WithClusterInclusiveCache(0, capacityKB=128) ++
+  new freechips.rocketchip.subsystem.WithCluster(0) ++
+  new freechips.rocketchip.subsystem.WithClusterBanks(0) ++
+  new chipyard.config.WithInclusiveCacheWriteBytes(32) ++
+  new freechips.rocketchip.subsystem.WithNBanks(1) ++
+  new freechips.rocketchip.subsystem.WithInclusiveCache(capacityKB = 512, nWays = 8) ++
+  new chipyard.config.AbstractConfig)
+
+/** DPC-4 stack (Berti L1D, Pythia L2, ANeLin LLC) on the reduced-cache base: the design the physical runs use. */
+class DPC4StackBloom3LSmallCacheConfig extends Config(
+  new WithStudyLLCPrefetcher(ANeLinParams(missLatencyThresh = 60)) ++
+  new WithStudyL2Prefetcher(PythiaParams()) ++
+  new WithStudyBoomL1DPrefetcher(BertiParams()) ++
+  new StudyBaseBloom3LSmallCacheConfig)
