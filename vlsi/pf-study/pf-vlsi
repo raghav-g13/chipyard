@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Hammer driver for the prefetcher fast-synthesis study (sky130).
+
+Same as ../example-vlsi-sky130 plus synthesis hooks that are switched on by `pfstudy.*` keys in the run's
+config (written by pf.py). With no pfstudy keys this behaves exactly like the stock driver.
+
+  pfstudy.boundary_opto: [{module: <module name glob>, value: true|false|strict_no}, ...]
+      Per-module Genus boundary optimization, set right after elaboration.
+  pfstudy.pre_generic_tcl / pfstudy.post_map_tcl: [<tcl file>, ...]
+      Files sourced before syn_generic / after syn_map (used by the incremental-swap experiments).
+"""
+from typing import Any, List
+
+from hammer.vlsi import CLIDriver, HammerTool, HammerToolHookAction
+
+
+def _get(x: HammerTool, key: str, default: Any) -> Any:
+    try:
+        v = x.get_setting(key)
+    except Exception:
+        return default
+    return default if v is None else v
+
+
+def pf_boundary_opto(x: HammerTool) -> bool:
+    for ent in _get(x, "pfstudy.boundary_opto", []):
+        pat, val = ent["module"], str(ent["value"]).lower()
+        x.append(f'''
+set pf_ms [get_db modules -if {{.name == {pat}}}]
+if {{[llength $pf_ms] == 0}} {{
+  puts "PFSTUDY-ERROR: boundary_opto: no module matches {pat}"
+}} else {{
+  set_db $pf_ms .boundary_opto {val}
+  puts "PFSTUDY: boundary_opto={val} on [get_db $pf_ms .name]"
+}}''')
+    return True
+
+
+def _source_all(x: HammerTool, key: str) -> None:
+    for f in _get(x, key, []):
+        x.append(f'puts "PFSTUDY: source {f}"\nsource {f}')
+
+
+def pf_pre_generic(x: HammerTool) -> bool:
+    _source_all(x, "pfstudy.pre_generic_tcl")
+    return True
+
+
+def pf_post_map(x: HammerTool) -> bool:
+    _source_all(x, "pfstudy.post_map_tcl")
+    return True
+
+
+class PFDriver(CLIDriver):
+    def get_extra_synthesis_hooks(self) -> List[HammerToolHookAction]:
+        return [
+            HammerTool.make_post_insertion_hook("init_environment", pf_boundary_opto),
+            HammerTool.make_pre_insertion_hook("syn_generic", pf_pre_generic),
+            HammerTool.make_post_insertion_hook("syn_map", pf_post_map),
+        ]
+
+    def get_extra_par_hooks(self) -> List[HammerToolHookAction]:
+        return [HammerTool.make_removal_hook("place_bumps")]
+
+
+if __name__ == '__main__':
+    PFDriver().main()

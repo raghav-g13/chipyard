@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""specs.py WAVE: print the run specs of one wave of the study as a JSON list (pipe into a file, then `pf.py add`).
+
+  elab    one elaboration per config
+  wave1   base runs, ground truth, naive out-of-context
+Fields are documented in README.md. Module names are resolved at run time from each config's elab.json
+("slot:L1D", extract "slots", boundary_opto "slots:false"), so everything can be queued up front.
+"""
+import json
+import sys
+
+HERE = "/nscratch/raghavgupta/sky130-flow/chipyard/vlsi/pf-study"
+BIG, SMALL = ["amd3", "firesim1", "a15"], ["a15", "firesim1", "amd3"]
+# name -> (slot, family, config)
+PICKS = {
+    "IPCP": ("L1D", "IPCP", "IPCPL1DBloom3LConfig"), "Berti": ("L1D", "Berti", "BertiL1DBloom3LConfig"),
+    "Bingo": ("L1D", "Bingo", "BingoL1DBloom3LConfig"), "MLOP": ("L1D", "MLOP", "MLOPL1DBloom3LConfig"),
+    "EDP": ("L1D", "EDP", "EDPL1DBloom3LConfig"), "BOP": ("L2", "BOP", "BOPL2Bloom3LConfig"),
+    "AMPM": ("L2", "AMPM", "AMPML2Bloom3LConfig"), "SPP": ("L2", "SPP", "SPPL2Bloom3LConfig"),
+    "Pythia": ("L2", "Pythia", "PythiaL2Bloom3LConfig"),
+}
+EXTRA = {"GBerti": ("L1D", "Berti", "GBertiL1DBloom3LConfig"), "BertiGO": ("L1D", "Berti", "BertiGOL1DBloom3LConfig")}
+BASES = {"DPC4StackBloom3LConfig": "Berti+Pythia+ANeLin", "StubAllBloom3LConfig": "Stub"}
+GROUND_TRUTH = ["Berti", "Bingo", "Pythia", "GBerti", "BertiGO"]
+ALL = dict(PICKS, **EXTRA)
+
+
+def elab():
+    cfgs = list(BASES) + [c for _, _, c in ALL.values()]
+    return [{"run_id": f"elab-{c}", "kind": "elab", "config": c, "top": "ChipTop", "technique": "elab", "hosts": ["a15"], "priority": 1} for c in cfgs]
+
+
+def chip(run_id, config, technique, prefetcher, slot="all", family=None, **kw):
+    return dict({"run_id": run_id, "kind": "syn", "technique": technique, "config": config, "top": "ChipTop", "prefetcher": prefetcher,
+                 "family": family, "slot": slot, "extract": "slots", "after": [f"elab-{config}"], "hosts": BIG, "priority": 2}, **kw)
+
+
+def wave1():
+    d = "DPC4StackBloom3LConfig"
+    out = [
+        chip("base-A", d, "topdown", BASES[d], notes="Base, full boundary optimization everywhere."),
+        chip("base-B", d, "topdown-pfboundary", BASES[d], boundary_opto="slots:false",
+             notes="Base with boundary_opto=false on the three prefetcher modules only; source of boundary SDCs."),
+        chip("base-S", "StubAllBloom3LConfig", "topdown-stub", "Stub", boundary_opto="slots:false",
+             notes="Stub prefetcher (a flop on every pin) in all slots; environment-only boundary SDCs."),
+    ]
+    for n in GROUND_TRUTH:
+        slot, fam, cfg = ALL[n]
+        out.append(chip(f"gt-{n}", cfg, "topdown", n, slot=slot, family=fam, priority=3, notes="Ground truth: full chip, in context."))
+    for n, (slot, fam, cfg) in ALL.items():
+        out.append({"run_id": f"ooc-naive-{n}", "kind": "syn", "technique": "ooc-naive", "config": cfg, "top": f"slot:{slot}", "prefetcher": n,
+                    "family": fam, "slot": slot, "clock_ports": ["clock"], "sdc_files": [f"{HERE}/sdc/ooc_io50.sdc"], "sdc_source": "naive: 50% IO budget",
+                    "after": [f"elab-{cfg}"], "hosts": SMALL, "priority": 1, "notes": "Prefetcher module alone, 50% input/output delay."})
+    return out
+
+
+if __name__ == "__main__":
+    json.dump({"elab": elab, "wave1": wave1}[sys.argv[1]](), sys.stdout, indent=1)

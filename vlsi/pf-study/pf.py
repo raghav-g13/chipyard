@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""pf.py: launcher and scheduler for the prefetcher fast-synthesis study (sky130).
+
+  pf.py add SPEC.json ...     queue run specs (see README.md for the fields)
+  pf.py sched                 scheduler loop: run it once, on a15, in tmux, with SSH_AUTH_SOCK set
+  pf.py run SPEC.json         run one spec on this host (the scheduler calls this over ssh)
+  pf.py status                one line per run and queued spec
+
+Isolation rules this file enforces:
+  * every run owns pf-study/runs/<run_id>/ and refuses to start if it exists;
+  * Hammer is called directly with --obj_dir, -o and --log inside that directory and cwd set to it, never through
+    `make syn/par`, so nothing is written to chipyard/vlsi/output.json or chipyard/vlsi/hammer-vlsi-*.log;
+  * RTL is elaborated only by `elab` runs, one per CONFIG, started by the scheduler one minute apart.
+Stdlib only: runs with /usr/bin/python3 -I on any host. Hammer itself runs under the Chipyard conda python.
+"""
+import argparse
+import datetime as dt
+import glob
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+FLOW = "/nscratch/raghavgupta/sky130-flow"
+CY = f"{FLOW}/chipyard"
+VLSI = f"{CY}/vlsi"
+HERE = f"{VLSI}/pf-study"
+HAMMER = f"{FLOW}/hammer-working"
+CONDA_BIN = f"{CY}/.conda-env/bin"
+STUDY = f"{FLOW}/pf-study"
+RUNS, QUEUE, ELAB, LOGS = (f"{STUDY}/{d}" for d in ("runs", "queue", "elab", "logs"))
+ENV_YML = f"{VLSI}/env-sky130-ubuntu.yml"
+BASE_CONFS = [f"{VLSI}/example-tools.yml", f"{VLSI}/example-sky130.yml", f"{VLSI}/site-sky130.yml"]
+SLOTS = {"a15": 8, "firesim1": 7, "amd3": 10}   # concurrent 8-thread jobs per host (about 90% of cores)
+HOST = socket.gethostname().split(".")[0]
+CLOCK = {"period_ns": 40.0, "setup_unc_ns": 2.0, "hold_unc_ns": 0.2}
+
+
+def now():
+    return dt.datetime.now().isoformat(sep=" ", timespec="seconds")
+
+
+def write_json(path, obj):
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def read_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def git_sha(d):
+    r = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True)
+    return r.stdout.strip() or None
+
+
+def tool_env():
+    env = dict(os.environ)
+    env["PYTHONPATH"] = HAMMER + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PATH"] = f"{CONDA_BIN}:{CY}/.conda-env/riscv-tools/bin:" + env.get("PATH", "/usr/bin:/bin")
+    return env
+
+
+def timed(name, cmd, cwd, rec, env=None, shell=False):
+    """Run one step under /usr/bin/time -v; append its cost to rec['steps']. Returns the exit code."""
+    tfile, log = os.path.join(rec["run_dir"], f"time.{name}.txt"), os.path.join(rec["run_dir"], f"{name}.log")
+    full = ["/usr/bin/time", "-v", "-o", tfile] + (["bash", "-c", cmd] if shell else cmd)
+    t0 = time.time()
+    with open(log, "w") as lf:
+        lf.write(f"# {now()} {HOST} cwd={cwd}\n# {cmd if shell else ' '.join(cmd)}\n")
+        lf.flush()
+        rc = subprocess.run(full, cwd=cwd, env=env or tool_env(), stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
+    step = {"name": name, "exit_code": rc, "wall_s": round(time.time() - t0, 1), "log": log}
+    txt = open(tfile).read() if os.path.exists(tfile) else ""
+    m = re.search(r"User time \(seconds\): ([\d.]+)", txt)
+    s = re.search(r"System time \(seconds\): ([\d.]+)", txt)
+    r = re.search(r"Maximum resident set size \(kbytes\): (\d+)", txt)
+    if m and s:
+        step["cpu_s"] = round(float(m.group(1)) + float(s.group(1)), 1)
+    if r:
+        step["peak_mem_mb"] = round(int(r.group(1)) / 1024.0, 1)
+    rec.setdefault("steps", []).append(step)
+    write_json(os.path.join(rec["run_dir"], "run.json"), rec)
+    return rc
+
+
+def last_error(*paths):
+    for p in paths:
+        if not p or not os.path.exists(p):
+            continue
+        with open(p, errors="replace") as f:
+            lines = f.readlines()[-4000:]
+        hits = [ln.strip() for ln in lines if re.search(r"^\s*(Error\s*:|\*\*ERROR|ERROR[: ]|\[<global>\] .*[Ee]rror|Traceback|\w*Error:|make.*\*\*\*)", ln)]
+        if hits:
+            return " | ".join(hits[-3:])[:600]
+    return None
+
+
+def hammer(action, confs, rd, out, extra=()):
+    cmd = [f"{CONDA_BIN}/python", f"{HERE}/pf-vlsi", "-e", ENV_YML]
+    for c in confs:
+        cmd += ["-p", c]
+    return cmd + ["--obj_dir", rd, "-o", out, "--log", os.path.join(rd, f"hammer-{action}.log"), *extra, action]
+
+
+def clocks_cfg(spec, elab):
+    c = dict(CLOCK, **spec.get("clock", {}))
+    names = spec.get("clock_ports") or (elab.get("chiptop_clocks") if spec["top"] == "ChipTop" else ["clock"])
+    return [{"name": n, "period": f"{c['period_ns']}ns", "uncertainty": f"{c['setup_unc_ns']}ns",
+             "hold_uncertainty": f"{c['hold_unc_ns']}ns"} for n in names]
+
+
+def parse_enter(path):
+    env = tool_env()
+    for k, v in re.findall(r'^export (\w+)="([^"]*)"', open(path).read(), re.M):
+        env[k] = v
+    return env
+
+
+# ---------------------------------------------------------------------------------------------- run kinds
+def run_syn(spec, rd, rec):
+    elab = read_json(f"{ELAB}/{spec['config']}/elab.json")
+    if not elab:
+        return 1, f"no elaboration for {spec['config']} (pf-study/elab/{spec['config']}/elab.json)"
+    slots = {s["slot"]: s["module"] for s in elab["slots"]}
+    top = spec["top"]
+    if top.startswith("slot:"):          # the prefetcher module sitting in that slot of this config
+        top = slots[top[5:]]
+    rec["top"] = spec["top"] = top
+    if spec.get("extract") == "slots":   # every prefetcher instance, tagged by slot
+        spec["extract"] = [{"inst": s["inst"].split("/", 1)[1], "tag": s["slot"]} for s in elab["slots"]]
+    if isinstance(spec.get("boundary_opto"), str):   # "slots:false" -> that value on every prefetcher module
+        val = spec["boundary_opto"].split(":")[1]
+        spec["boundary_opto"] = [{"module": m, "value": val} for m in sorted(set(slots.values()))]
+    rec.update(extract=spec.get("extract"), boundary_opto=spec.get("boundary_opto"))
+    cfg = {
+        "synthesis.inputs.top_module": top,
+        "synthesis.inputs.input_files": elab["rtl_files"],
+        "vlsi.inputs.clocks": clocks_cfg(spec, elab),
+        "vlsi.inputs.custom_sdc_files": spec.get("sdc_files", []),
+        "vlsi.inputs.power_spec_mode": "auto",
+        "vlsi.inputs.placement_constraints": spec.get("placement") or [
+            {"path": top, "type": "toplevel", "x": 0, "y": 0, "width": 10000, "height": 10000,
+             "margins": {"left": 0, "right": 0, "top": 0, "bottom": 0}}],
+        "pfstudy.boundary_opto": spec.get("boundary_opto", []),
+        "pfstudy.pre_generic_tcl": spec.get("pre_generic_tcl", []),
+        "pfstudy.post_map_tcl": spec.get("post_map_tcl", []),
+    }
+    cfg.update(spec.get("settings", {}))
+    write_json(f"{rd}/run-config.json", cfg)
+    confs = BASE_CONFS + [elab["sram_libs"]] + spec.get("confs", []) + [f"{rd}/run-config.json"]
+    rc = timed("syn", hammer("syn", confs, rd, f"{rd}/syn-hammer-out.json"), rd, rec)
+    sd = f"{rd}/syn-rundir"
+    netlist = f"{sd}/{top}.mapped.v"
+    if rc != 0 or not (os.path.exists(netlist) and os.path.getsize(netlist) > 0):
+        return rc or 1, last_error(f"{sd}/genus.log", f"{rd}/syn.log") or "synthesis produced no netlist"
+    if spec.get("extract"):
+        specs = " ".join("{%s %s}" % (e["inst"], e["tag"]) for e in spec["extract"])
+        with open(f"{sd}/pfstudy_extract.tcl", "w") as f:
+            f.write(f"read_db {sd}/pre_run_genus\nset pf_extract_specs {{ {specs} }}\n"
+                    f"if {{[catch {{source {HERE}/tcl/pf_extract.tcl}} e]}} {{ puts \"PFSTUDY-ERROR: $e\" }}\nquit\n")
+        env = parse_enter(f"{sd}/enter")
+        erc = timed("extract", [env["GENUS_BIN"], "-no_gui", "-batch", "-files", "pfstudy_extract.tcl", "-log", "pfstudy_extract"], sd, rec, env=env)
+        if erc != 0 or not os.path.exists(f"{sd}/pfstudy/extract_summary.tsv"):
+            rec.setdefault("warnings", []).append("boundary extraction failed; re-run pfstudy_extract.tcl in syn-rundir")
+    return 0, None
+
+
+def run_par(spec, rd, rec):
+    syn_rd = f"{RUNS}/{spec['syn_from']}"
+    syn_out = f"{syn_rd}/syn-rundir/syn-output-full.json"
+    if not os.path.exists(syn_out):
+        return 1, f"{syn_out} missing"
+    rc = timed("syn-to-par", hammer("syn-to-par", [syn_out], rd, f"{rd}/par-input.json"), rd, rec)
+    if rc != 0:
+        return rc, last_error(f"{rd}/syn-to-par.log") or "syn-to-par failed"
+    cfg = {"vlsi.inputs.custom_sdc_files": spec.get("sdc_files", [])}
+    if spec.get("placement"):
+        cfg["vlsi.inputs.placement_constraints"] = spec["placement"]
+    cfg.update(spec.get("settings", {}))
+    write_json(f"{rd}/run-config.json", cfg)
+    confs = [f"{rd}/par-input.json"] + spec.get("confs", []) + [f"{rd}/run-config.json"]
+    rc = timed("par", hammer("par", confs, rd, f"{rd}/par-hammer-out.json"), rd, rec)
+    pd = f"{rd}/par-rundir"
+    if rc != 0 or not os.path.exists(f"{pd}/par-output-full.json"):
+        return rc or 1, last_error(f"{pd}/innovus.log", f"{rd}/par.log") or "place-and-route did not finish"
+    return 0, None
+
+
+def run_elab(spec, rd, rec):
+    cmd = f"{CONDA_BIN}/python {HERE}/elab.py {spec['config']}"
+    rc = timed("elab", cmd, rd, rec, shell=True)
+    if rc != 0 or not os.path.exists(f"{ELAB}/{spec['config']}/elab.json"):
+        return rc or 1, last_error(f"{rd}/elab.log") or "elaboration failed"
+    return 0, None
+
+
+def run_cmd(spec, rd, rec):
+    """Free-form step list, for experiments that are not a single Hammer action: [{name, cmd}] run in order."""
+    for st in spec["steps"]:
+        rc = timed(st["name"], st["cmd"].replace("@RUN_DIR@", rd), rd, rec, shell=True)
+        if rc != 0:
+            return rc, last_error(f"{rd}/{st['name']}.log") or f"step {st['name']} failed"
+    return 0, None
+
+
+KINDS = {"syn": run_syn, "par": run_par, "elab": run_elab, "cmd": run_cmd}
+
+
+def cmd_run(a):
+    spec = read_json(a.spec)
+    rid = spec["run_id"]
+    rd = spec.get("run_dir") or f"{RUNS}/{rid}"
+    os.makedirs(RUNS, exist_ok=True)
+    os.mkdir(rd)            # FileExistsError if this run id was ever started: never reuse a run directory
+    rec = dict(spec, status="running", host=HOST, pid=os.getpid(), started=now(), run_dir=rd,
+               git={"chipyard": git_sha(CY), "hammer": git_sha(HAMMER), **{os.path.basename(s): git_sha(f"{CY}/generators/{s}")
+                    for s in ("bar-fetchers", "boom", "rocket-chip", "rocket-chip-inclusive-cache")}})
+    write_json(f"{rd}/run.json", rec)
+    try:
+        rc, failure = KINDS[spec["kind"]](spec, rd, rec)
+    except Exception as e:      # noqa: BLE001 - whatever went wrong must end up in run.json
+        rc, failure = 1, f"launcher exception: {e!r}"
+    steps = rec.get("steps", [])
+    rec.update(status="complete" if rc == 0 else "failed", exit_code=rc, failure=failure, ended=now(),
+               wall_s=round(sum(s["wall_s"] for s in steps), 1), cpu_s=round(sum(s.get("cpu_s", 0) for s in steps), 1),
+               peak_mem_mb=max([s.get("peak_mem_mb", 0) for s in steps] or [0]))
+    write_json(f"{rd}/run.json", rec)
+    return rc
+
+
+# ---------------------------------------------------------------------------------------------- queue
+def cmd_add(a):
+    os.makedirs(QUEUE, exist_ok=True)
+    for p in a.specs:
+        specs = read_json(p)
+        for spec in specs if isinstance(specs, list) else [specs]:
+            rid = spec["run_id"]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", rid):
+                sys.exit(f"bad run_id {rid!r}")
+            hits = [d for d in ("", "dispatched/", "blocked/") if os.path.exists(f"{QUEUE}/{d}{rid}.json")]
+            if os.path.exists(f"{RUNS}/{rid}") or hits:
+                print(f"skip {rid}: already queued or run")
+                continue
+            spec.setdefault("hosts", ["amd3", "firesim1", "a15"])
+            spec["queued"] = now()
+            write_json(f"{QUEUE}/{rid}.json", spec)
+            print(f"queued {rid}")
+
+
+def all_runs():
+    return {r["run_id"]: r for r in (read_json(p) for p in glob.glob(f"{RUNS}/*/run.json")) if r}
+
+
+def ssh(host, cmd, timeout=60, capture=True):
+    """capture=False for commands that leave a background job: nothing may hold our pipes open."""
+    io = dict(capture_output=True, text=True) if capture else dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if host == HOST:
+        return subprocess.run(["bash", "-c", cmd], timeout=timeout, **io)
+    return subprocess.run(["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host, cmd], timeout=timeout, **io)
+
+
+def reap_dead(runs):
+    """Mark runs whose launcher process is gone (host reboot, kill -9) as failed."""
+    for host in SLOTS:
+        live = [r for r in runs.values() if r["status"] == "running" and r["host"] == host]
+        if not live:
+            continue
+        try:
+            out = ssh(host, "for p in %s; do kill -0 $p 2>/dev/null || echo dead $p; done" % " ".join(str(r["pid"]) for r in live))
+        except subprocess.TimeoutExpired:
+            continue
+        if out.returncode != 0:
+            continue
+        dead = {int(x) for x in re.findall(r"dead (\d+)", out.stdout)}
+        for r in live:
+            cur = read_json(f"{r['run_dir']}/run.json")
+            if r["pid"] in dead and cur and cur["status"] == "running":
+                cur.update(status="failed", failure="launcher process disappeared (host reboot or kill)", ended=now())
+                write_json(f"{r['run_dir']}/run.json", cur)
+
+
+def cmd_sched(a):
+    for d in ("", "/dispatched", "/blocked"):
+        os.makedirs(QUEUE + d, exist_ok=True)
+    os.makedirs(LOGS, exist_ok=True)
+    launched, last_elab, tick = {}, 0.0, 0
+    print(f"{now()} scheduler on {HOST}, slots {SLOTS}", flush=True)
+    while True:
+        runs = all_runs()
+        if tick % 15 == 0:
+            reap_dead(runs)
+            runs = all_runs()
+            subprocess.run([sys.executable, "-I", f"{HERE}/collect.py"], capture_output=True)
+        tick += 1
+        launched = {rid: v for rid, v in launched.items() if rid not in runs and time.time() - v[1] < 300}
+        used = {h: sum(1 for r in runs.values() if r["status"] == "running" and r["host"] == h) +
+                sum(1 for v in launched.values() if v[0] == h) for h in SLOTS}
+        specs = [s for s in (read_json(p) for p in glob.glob(f"{QUEUE}/*.json")) if s]
+        for spec in sorted(specs, key=lambda s: (s.get("priority", 5), s["queued"])):
+            rid, sp = spec["run_id"], f"{QUEUE}/{spec['run_id']}.json"
+            if rid in runs or rid in launched:
+                if rid in runs and os.path.exists(sp):     # started, but the spec is still in the queue
+                    shutil.move(sp, f"{QUEUE}/dispatched/{rid}.json")
+                continue
+            dep = [runs.get(d, {}).get("status") for d in spec.get("after", [])]
+            if "failed" in dep:
+                shutil.move(sp, f"{QUEUE}/blocked/{rid}.json")
+                print(f"{now()} BLOCKED {rid}: a dependency failed {spec['after']}", flush=True)
+                continue
+            if any(s != "complete" for s in dep):
+                continue
+            if spec["kind"] == "elab" and time.time() - last_elab < 60:
+                continue
+            host = next((h for h in spec["hosts"] if used.get(h, 99) < SLOTS.get(h, 0)), None)
+            if not host:
+                continue
+            dst = f"{QUEUE}/dispatched/{rid}.json"
+            shutil.move(sp, dst)
+            cmd = f"cd {STUDY} || exit 1; setsid nohup /usr/bin/python3 -I {HERE}/pf.py run {dst} > {LOGS}/{rid}.launch.log 2>&1 < /dev/null &"
+            try:
+                r = ssh(host, cmd, capture=False)
+                ok = r.returncode == 0
+            except subprocess.TimeoutExpired:
+                ok = False
+            if not ok:
+                shutil.move(dst, sp)
+                print(f"{now()} could not launch {rid} on {host}; will retry", flush=True)
+                continue
+            launched[rid] = (host, time.time())
+            used[host] += 1
+            if spec["kind"] == "elab":
+                last_elab = time.time()
+            print(f"{now()} launched {rid} on {host} ({used[host]}/{SLOTS[host]})", flush=True)
+        if a.once:
+            return
+        time.sleep(20)
+
+
+def cmd_status(a):
+    runs = all_runs()
+    for r in sorted(runs.values(), key=lambda r: r["started"]):
+        wall = r.get("wall_s") or (dt.datetime.now() - dt.datetime.fromisoformat(r["started"])).total_seconds()
+        print(f"{r['run_id']:34s} {r['kind']:5s} {r['status']:9s} {r['host']:9s} {r['started'][5:16]} {wall / 3600:6.2f}h  {(r.get('failure') or '')[:90]}")
+    for d, label in (("", "queued"), ("blocked/", "BLOCKED")):
+        for p in sorted(glob.glob(f"{QUEUE}/{d}*.json")):
+            s = read_json(p)
+            if s and s["run_id"] not in runs:
+                print(f"{s['run_id']:34s} {s['kind']:5s} {label:9s} after={s.get('after', [])}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("run"); p.add_argument("spec"); p.set_defaults(f=cmd_run)
+    p = sub.add_parser("add"); p.add_argument("specs", nargs="+"); p.set_defaults(f=cmd_add)
+    p = sub.add_parser("sched"); p.add_argument("--once", action="store_true"); p.set_defaults(f=cmd_sched)
+    p = sub.add_parser("status"); p.set_defaults(f=cmd_status)
+    a = ap.parse_args()
+    sys.exit(a.f(a) or 0)
+
+
+if __name__ == "__main__":
+    main()
