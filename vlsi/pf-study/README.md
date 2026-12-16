@@ -49,6 +49,7 @@ Run one scheduler only, on a15. It starts jobs over SSH on a15 (8 slots), firesi
 | `boundary_opto` | `slots:false` or a list of `{module, value}`: Genus boundary optimization per module |
 | `extract` | `slots` or a list of `{inst, tag}` (instance path below the top): boundary extraction after synthesis (below) |
 | `settings`, `confs` | Extra Hammer keys; extra Hammer config files |
+| `rtl` | `hoist`: use the rewritten copies of LSU and TLToAXI4 (below). Required for any run that contains the core |
 | `syn_from`, `placement` | For `par`: the synthesis run to continue; placement constraints |
 
 ## Boundary extraction
@@ -57,6 +58,21 @@ After a synthesis with `extract`, a second short Genus session loads the saved d
 `tcl/pf_extract.tcl`, writing `syn-rundir/pfstudy/<slot>.0.*`: instance area, what boundary optimization changed,
 slack through every pin, worst paths in, out and inside, and the instance's in-context constraints as SDC
 (`create_derived_design -sdc_only`). It can be re-run by hand: `source enter; $GENUS_BIN -files pfstudy_extract.tcl`.
+
+## RTL rewrite for Genus elaboration (`rtl: hoist`)
+
+firtool writes a table read `VEC[idx]` out at every use, and Genus builds one mux per copy during `elaborate`. The
+BOOM v5 load-store unit reads its 1024-entry store-set table through two index signals 2,049 times each, so
+Genus built 4,098 separate 1024:1 muxes: 37 GB and no result after 3 hours, for every full-chip run. `hoist_index.py`
+declares one wire per repeated read and substitutes it (a renaming of an expression, nothing else); with it the
+load-store unit elaborates in under 7 minutes at 6 GB. `fix_rtl.py`, run at the end of `elab.py`, writes the rewritten
+copies to `elab/<CONFIG>/rtlfix/` and never touches the generated files. Only reads whose cost (uses x table entries)
+is at least 50,000 are rewritten: LSU (6 reads) and TLToAXI4 (1 read). Prefetcher modules are never changed, so block
+runs and full-chip runs see the same prefetcher RTL. Both rewritten modules were compared with the originals in
+simulation (every output and every register, random inputs).
+
+To find which module is slow in a future case: `set_db hdl_track_module_elab_memory_and_runtime true` before
+`elaborate` prints time and memory per module.
 
 ## Memories
 

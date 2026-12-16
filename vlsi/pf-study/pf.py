@@ -178,9 +178,16 @@ def run_syn(spec, rd, rec):
         spec["sdc_files"] = spec.get("sdc_files", []) + [f"{rd}/boundary.sdc"]
         spec["clock_defs"] = [{"name": rec["boundary_sdc"]["clock"], "path": "clock"}]
         rec.update(sdc_files=spec["sdc_files"], sdc_source=f"derived from {b['run']} {b['slot']} instance")
+    rtl = elab["rtl_files"]
+    if spec.get("rtl") == "hoist":       # repeated table reads shared through one wire (fix_rtl.py); needed for LSU
+        fx = read_json(f"{ELAB}/{edir}/rtlfix.json")
+        if not fx:
+            return 1, f"no rewritten RTL for {edir}: run fix_rtl.py {edir}"
+        rtl = [fx["files"].get(f, f) for f in rtl]
+        rec.update(rtl="hoist", rtl_rewritten=sorted(os.path.basename(f)[:-3] for f in fx["files"]))
     cfg = {
         "synthesis.inputs.top_module": top,
-        "synthesis.inputs.input_files": elab["rtl_files"],
+        "synthesis.inputs.input_files": rtl,
         "vlsi.inputs.clocks": clocks_cfg(spec, elab),
         "vlsi.inputs.custom_sdc_files": spec.get("sdc_files", []),
         "vlsi.inputs.power_spec_mode": "auto",

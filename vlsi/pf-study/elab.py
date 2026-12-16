@@ -293,6 +293,8 @@ def main():
         json.dump(elab, f, indent=1)
     os.replace(tmp, f"{out}/elab.json")
     print(f"elaborated {config}: {len(rtl)} RTL files, {len(mems)} memories, {len(used)} macro types, slots {hier['slots']}")
+    # rewritten copies of the modules Genus cannot elaborate as emitted (see hoist_index.py); used by runs with "rtl": "hoist"
+    subprocess.run(["/usr/bin/python3", "-I", f"{os.path.dirname(os.path.abspath(__file__))}/fix_rtl.py", os.path.basename(out)], check=True)
 
 
 if __name__ == "__main__":
