@@ -13,7 +13,9 @@ use with it:
 VEC must be a module-level wire/reg/port declared as [a:b] or [a:b][c:d] and
 idx a declared vector signal, so the rewrite is a pure renaming of an
 expression. A pair is skipped if it is ever assigned to or if either
-declaration sits inside an `ifdef region.
+declaration sits inside an `ifdef region. verify() checks the result exactly:
+undoing the substitution must give the original file back byte for byte, and
+each name involved must be declared once.
 
 The default --min-cost 50000 only touches pathological cases (in 3-level BLOOM:
 LSU and TLToAXI4), so every other module, prefetchers included, keeps the RTL
@@ -136,6 +138,37 @@ def hoist(text, min_cost=50000):
     return '\n'.join(out), report
 
 
+def verify(orig, new, report):
+    """Prove the rewrite is only a renaming: (1) the hoisted names are new to the file, (2) each table and index is
+    declared exactly once in its module, so it means the same thing at the new wire as at every use, (3) deleting the
+    inserted wires and putting each expression back gives the original file byte for byte. Returns a list of problems."""
+    bad = []
+    if '_pfhoist_' in orig:
+        bad.append('original already contains _pfhoist_ names')
+    back = [ln for ln in new.split('\n') if not ln.endswith('// hoist_index.py')]
+    inserted = len(new.split('\n')) - len(back)
+    back = '\n'.join(back)
+    picks = [r for r in report if 'wire' in r]
+    if inserted != len(picks):
+        bad.append('%d inserted lines for %d hoisted reads' % (inserted, len(picks)))
+    spans = {m.group(1): m.group(0) for m in re.finditer(r'^module\s+(\w+)\b.*?^endmodule\b', orig, re.S | re.M)}
+    for r in sorted(picks, key=lambda r: -len(r['wire'])):          # _pfhoist_10 before _pfhoist_1
+        vec, idx = re.fullmatch(r'(\w+)\[(\w+)\]', r['expr']).groups()
+        for name in (vec, idx):
+            n = len(re.findall(r'^\s*(?:input|output|inout|wire|reg|logic|integer|int|genvar|parameter|localparam|automatic)\b[^;=\n]*?'
+                               r'(?<![\w$])%s\s*(?:[,;=]|//|$)' % re.escape(name), spans[r['module']], re.M))
+            if n != 1:
+                bad.append('%s is declared %d times in %s' % (name, n, r['module']))
+        if not re.search(r'^  wire (\[%d:0\] )?%s = %s;' % (r['width'] - 1, r['wire'], re.escape(r['expr'])), new, re.M):
+            bad.append('declaration of %s not found as expected' % r['wire'])
+        back, n = re.subn(r'(?<![\w$])%s(?![\w$])' % r['wire'], r['expr'], back)
+        if n != r['uses']:
+            bad.append('%s: %d uses restored, %d counted' % (r['expr'], n, r['uses']))
+    if back != orig:
+        bad.append('undoing the rewrite does not give back the original text')
+    return bad
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('src')
@@ -145,6 +178,9 @@ def main():
     text, report = hoist(open(a.src).read(), a.min_cost)
     changed = any('wire' in r for r in report)
     if changed:
+        bad = verify(open(a.src).read(), text, report)
+        if bad:
+            sys.exit('rewrite failed verification: ' + '; '.join(bad))
         open(a.dst, 'w').write(text)
     print(json.dumps({'src': a.src, 'dst': a.dst if changed else None, 'hoisted': report}))
 

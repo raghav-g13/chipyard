@@ -82,8 +82,13 @@ declares one wire per repeated read and substitutes it (a renaming of an express
 load-store unit elaborates in under 7 minutes at 6 GB. `fix_rtl.py`, run at the end of `elab.py`, writes the rewritten
 copies to `elab/<CONFIG>/rtlfix/` and never touches the generated files. Only reads whose cost (uses x table entries)
 is at least 50,000 are rewritten: LSU (6 reads) and TLToAXI4 (1 read). Prefetcher modules are never changed, so block
-runs and full-chip runs see the same prefetcher RTL. Both rewritten modules were compared with the originals in
-simulation (every output and every register, random inputs).
+runs and full-chip runs see the same prefetcher RTL.
+
+Every rewritten file is checked exactly (`hoist_index.verify`, recorded as `verified` in `rtlfix.json`): the new
+names do not occur in the original, each table and index is declared once in its module, and undoing the
+substitution gives the original file back byte for byte. A random-input simulation comparing every register and
+output also showed no difference, but it is not evidence: it did not detect a deliberately wrong rewrite of the
+store-set read either, because random inputs do not exercise that logic.
 
 To find which module is slow in a future case: `set_db hdl_track_module_elab_memory_and_runtime true` before
 `elaborate` prints time and memory per module.

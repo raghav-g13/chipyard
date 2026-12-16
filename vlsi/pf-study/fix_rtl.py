@@ -34,9 +34,13 @@ def main():
     for f in elab["rtl_files"]:
         if not f.endswith(".sv") or os.path.getsize(f) < 20000:
             continue
-        text, rep = hoist_index.hoist(open(f).read(), a.min_cost)
+        orig = open(f).read()
+        text, rep = hoist_index.hoist(orig, a.min_cost)
         rep = [dict(r, file=os.path.basename(f)) for r in rep if "wire" in r]
         if rep:
+            bad = hoist_index.verify(orig, text, rep)
+            if bad:
+                sys.exit(f"{f}: rewrite failed verification: {'; '.join(bad)}")
             dst = f"{out}/rtlfix/{os.path.basename(f)}"
             with open(dst, "w") as o:
                 o.write(text)
@@ -44,7 +48,7 @@ def main():
             hoisted.extend(rep)
     tmp = f"{out}/rtlfix.json.tmp"
     with open(tmp, "w") as o:
-        json.dump({"min_cost": a.min_cost, "files": files, "hoisted": hoisted}, o, indent=1)
+        json.dump({"min_cost": a.min_cost, "verified": True, "files": files, "hoisted": hoisted}, o, indent=1)
     os.replace(tmp, f"{out}/rtlfix.json")
     print(f"{a.name}: rewrote {', '.join(os.path.basename(f)[:-3] for f in files) or 'nothing'} ({len(hoisted)} shared reads)")
 
