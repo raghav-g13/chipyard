@@ -1,0 +1,29 @@
+# Site-specific overrides for sky130 on /nscratch/raghavgupta
+# Applied last via EXTRA_CONFS to override example configs
+
+# Tool versions (DDI251)
+synthesis.genus.version: "251"
+par.innovus.version: "251"
+
+# Thread limit (Innovus license allows 8 CPUs)
+vlsi.core.max_threads: 8
+
+# No QRC tech file in open_pdks: cap table generated from the tech LEF
+# (see /nscratch/raghavgupta/sky130-flow/captable/lef2ict_rfix.py; resistivity = sheet R)
+cadence.cap_table: "/nscratch/raghavgupta/sky130-flow/captable/sky130_lef_rfix_full.captbl"
+
+# Hand-built QRC tech file (Techgen from Magic stack + SkyWater dielectrics, conformal liners;
+# see /nscratch/raghavgupta/sky130-flow/qrc/make_ict.py). Takes precedence over cap_table and
+# enables timing/SI-driven routing.
+cadence.qrc_tech: "/nscratch/raghavgupta/sky130-flow/qrc/sky130A_magic_v2_nom.qrcTechFile"
+
+# Technology paths
+technology.sky130:
+  sky130A: "/nscratch/raghavgupta/pdk/open_pdks-1.0.606/share/pdk/sky130A"
+  sram22_sky130_macros: "/nscratch/raghavgupta/sky130-flow/sram22_sky130_macros"
+  misc_tapeout_collateral: "/nscratch/raghavgupta/sky130-flow/cadence-skywater-130-pdk"
+  stdcell_library: "sky130_fd_sc_hd"
+  lvs_deck_sources: []
+  sky130_nda: "/dev/null"
+  sky130_cds: "/dev/null"
+  sky130_scl: "/dev/null"

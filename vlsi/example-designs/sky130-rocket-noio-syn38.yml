@@ -1,0 +1,4 @@
+# Synthesis-only override: over-constrain M2 synthesis to 38 ns (PAR runs at 40 ns via sky130-rocket-noio-par40.yml)
+vlsi.inputs.clocks: [
+  {name: "clock", period: "38ns", uncertainty: "2ns", hold_uncertainty: "0.2ns"}
+]
