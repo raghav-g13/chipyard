@@ -5,6 +5,7 @@
   wave1   base runs, ground truth, naive out-of-context
   wave2   out-of-context with boundary constraints extracted from base-B-h and base-S-h2
   inc     incremental pilot: swap a separately synthesized prefetcher into a finished full-chip database
+  blockpar  place-and-route of the naive out-of-context netlists
   ilmA    Hammer bottom-up flow, run A: the three prefetchers of the DPC4 stack as blocks (syn, PAR, ILM), then ChipTop
 Full-chip runs carry the suffix -h: they use the rewritten LSU and TLToAXI4 ("rtl": "hoist", see README).
 Fields are documented in README.md. Module names are resolved at run time from each config's elab.json
@@ -138,5 +139,15 @@ def ilm(tag="ilmA", sdc="naive"):
     return out
 
 
+def blockpar():
+    """Place-and-route of each naive out-of-context netlist on an automatic floorplan (45% standard-cell utilisation).
+    IPCP and SPP already ran as smoke-par-<n>; BertiGO is left out (its netlist misses 40 ns by 157 ns)."""
+    return [{"run_id": f"par-naive-{n}", "kind": "par", "technique": "par-block-flat", "config": cfg, "top": f"slot:{slot}",
+             "prefetcher": n, "family": fam, "slot": slot, "syn_from": f"ooc-naive-{n}", "after": [f"ooc-naive-{n}"],
+             "floorplan": {"util": 0.45}, "settings": {"par.inputs.gds_merge": False}, "hosts": SMALL, "priority": 3,
+             "notes": "Place-and-route of the naive out-of-context netlist on an automatic floorplan."}
+            for n, (slot, fam, cfg) in ALL.items() if n not in ("IPCP", "SPP", "BertiGO")]
+
+
 if __name__ == "__main__":
-    json.dump({"elab": elab, "wave1": wave1, "wave2": wave2, "inc": inc, "ilmA": ilm, "flops": flops, "small": small}[sys.argv[1]](), sys.stdout, indent=1)
+    json.dump({"elab": elab, "wave1": wave1, "wave2": wave2, "inc": inc, "ilmA": ilm, "flops": flops, "small": small, "blockpar": blockpar}[sys.argv[1]](), sys.stdout, indent=1)
