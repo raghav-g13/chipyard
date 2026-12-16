@@ -313,7 +313,68 @@ def run_cmd(spec, rd, rec):
     return 0, None
 
 
-KINDS = {"syn": run_syn, "par": run_par, "elab": run_elab, "cmd": run_cmd}
+def prefix_modules(netlist, prefix="pfinc_"):
+    """Rename every module a structural netlist defines, in its definition and wherever it is instantiated."""
+    mods = re.findall(r"^\s*module\s+(\w+)", netlist, re.M)
+    ren = lambda m: m.group(1) + prefix + m.group(2)      # noqa: E731
+    out = re.sub(r"^(\s*module\s+)(\w+)", ren, netlist, flags=re.M)
+    return re.sub(r"^(\s*)(%s)(?=\s+[\w\\])" % "|".join(sorted(map(re.escape, mods), key=len, reverse=True)), ren, out, flags=re.M)
+
+
+def run_inc(spec, rd, rec):
+    """Incremental swap: load the parent's final database, re-link one prefetcher instance to the child's netlist,
+    optionally re-optimize (tcl/pf_inc.tcl). inc = {parent, child (or None: control), slot, opt: none|local|all}."""
+    inc, sd = spec["inc"], f"{rd}/syn-rundir"
+    rec["tool_dir"] = sd
+    psd = f"{RUNS}/{inc['parent']}/syn-rundir"
+    prun = read_json(f"{RUNS}/{inc['parent']}/run.json")
+    if not prun or prun["status"] != "complete" or not os.path.exists(f"{psd}/pre_run_genus"):
+        return 1, f"parent run {inc['parent']} has no final database"
+    pelab = read_json(f"{ELAB}/{prun.get('elab') or prun['config']}/elab.json")
+    pslot = next((s for s in pelab["slots"] if s["slot"] == inc["slot"]), None)
+    if not pslot:
+        return 1, f"parent {inc['parent']} has no {inc['slot']} prefetcher"
+    top = rec["top"] = spec["top"] = prun["top"]
+    os.makedirs(sd)
+    for f in ("mmmc.tcl", "enter"):
+        shutil.copy(f"{psd}/{f}", f"{sd}/{f}")
+    child_v = child_top = ""
+    if inc.get("child"):
+        crun = read_json(f"{RUNS}/{inc['child']}/run.json")
+        src = f"{RUNS}/{inc['child']}/syn-rundir/{crun['top']}.mapped.v" if crun and crun["status"] == "complete" else None
+        if not src or not os.path.exists(src):
+            return 1, f"child run {inc['child']} has no netlist"
+        txt = open(src).read()
+        txt = prefix_modules(txt)                                # keep the child's module names apart from the parent's
+        child_v, child_top = f"{sd}/child.v", "pfinc_" + crun["top"]
+        with open(child_v, "w") as f:
+            f.write(txt)
+        port = lambda sv, mod: set(re.findall(r"^\s*(?:input|output)\s+(?:\[[^\]]*\]\s*)?(\w+)", re.search(  # noqa: E731
+            r"^module %s\b(.*?)^\);" % mod, open(sv).read(), re.M | re.S).group(1), re.M))
+        celab = read_json(f"{ELAB}/{crun.get('elab') or crun['config']}/elab.json")
+        pp = port(next(f for f in pelab["rtl_files"] if os.path.basename(f) == pslot["module"] + ".sv"), pslot["module"])
+        cp = port(next(f for f in celab["rtl_files"] if os.path.basename(f) == crun["top"] + ".sv"), crun["top"])
+        rec["inc_pins"] = {"child_not_in_parent": sorted(cp - pp), "parent_not_in_child": sorted(pp - cp)}
+        if cp - pp:
+            return 1, f"child pins with no connection in the parent: {sorted(cp - pp)} (use a parent whose slot is a superset)"
+    mm = re.search(r"set_analysis_view -setup \{ (\S+) \}", open(f"{sd}/mmmc.tcl").read())
+    inst = pslot["inst"].split("/", 1)[1]
+    with open(f"{sd}/pf_inc_run.tcl", "w") as f:
+        f.write(f"set pf_parent_db {psd}/pre_run_genus\nset pf_top {top}\nset pf_inst {inst}\nset pf_child_v {{{child_v}}}\n"
+                f"set pf_child_top {{{child_top}}}\nset pf_opt {inc.get('opt', 'none')}\nset pf_view {mm.group(1)}\nsource {HERE}/tcl/pf_inc.tcl\n")
+    env = parse_enter(f"{sd}/enter")
+    rc = timed("syn", [env["GENUS_BIN"], "-no_gui", "-batch", "-files", "pf_inc_run.tcl", "-log", "genus"], sd, rec, env=env)
+    if rc != 0 or not os.path.exists(f"{sd}/reports/final.rpt") or "PFSTUDY-ERROR" in open(f"{rd}/syn.log", errors="ignore").read():
+        return rc or 1, last_error(f"{rd}/syn.log") or "incremental step failed"
+    with open(f"{sd}/pfstudy_extract.tcl", "w") as f:
+        f.write(f"read_db {sd}/pre_run_genus\nset pf_extract_specs {{ {{{inst} {inc['slot']}}} }}\n"
+                f"if {{[catch {{source {HERE}/tcl/pf_extract.tcl}} e]}} {{ puts \"PFSTUDY-ERROR: $e\" }}\nquit\n")
+    timed("extract", [env["GENUS_BIN"], "-no_gui", "-batch", "-files", "pfstudy_extract.tcl", "-log", "pfstudy_extract"], sd, rec, env=env)
+    return 0, None
+
+
+KINDS = {"syn": lambda spec, rd, rec: run_inc(spec, rd, rec) if spec.get("inc") else run_syn(spec, rd, rec),
+         "par": run_par, "elab": run_elab, "cmd": run_cmd}
 
 
 def cmd_run(a):

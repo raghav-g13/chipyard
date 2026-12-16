@@ -4,6 +4,7 @@
   elab    one elaboration per config
   wave1   base runs, ground truth, naive out-of-context
   wave2   out-of-context with boundary constraints extracted from base-B-h and base-S-h2
+  inc     incremental pilot: swap a separately synthesized prefetcher into a finished full-chip database
 Full-chip runs carry the suffix -h: they use the rewritten LSU and TLToAXI4 ("rtl": "hoist", see README).
 Fields are documented in README.md. Module names are resolved at run time from each config's elab.json
 ("slot:L1D", extract "slots", boundary_opto "slots:false"), so everything can be queued up front.
@@ -94,5 +95,25 @@ def wave2():
     return out
 
 
+def inc():
+    """Incremental pilot on the L1D slot. Two parents: the Berti ground truth (children with Berti's exact pin list) and
+    the stub base (its stub has every PFIO pin, so any child fits). The child netlist comes from the naive
+    out-of-context run. opt: none = swap and time only, local = re-optimize the prefetcher only, all = whole chip.
+    The control runs re-optimize the parent with no swap, to show how much syn_opt alone moves the numbers."""
+    out = []
+    for parent, tag, kids in (("gt-Berti-h", "gtBerti", ["GBerti", "BertiGO"]), ("base-S-h2", "S", ["Berti", "GBerti", "BertiGO", "Bingo"])):
+        out.append({"run_id": f"inc-{tag}-control-all", "kind": "syn", "technique": "inc-control-all", "config": None, "top": "ChipTop",
+                    "prefetcher": None, "family": None, "slot": "L1D", "inc": {"parent": parent, "child": None, "slot": "L1D", "opt": "all"},
+                    "after": [parent], "hosts": BIG, "mem_gb": 100, "priority": 2, "notes": f"Control: {parent} re-optimized with no swap."})
+        for n in kids:
+            slot, fam, cfg = ALL[n]
+            for opt in ("none", "local", "all"):
+                out.append({"run_id": f"inc-{tag}-{n}-{opt}", "kind": "syn", "technique": f"inc-{tag}-{opt}", "config": cfg, "top": "ChipTop",
+                            "prefetcher": n, "family": fam, "slot": slot, "inc": {"parent": parent, "child": f"ooc-naive-{n}", "slot": slot, "opt": opt},
+                            "after": [parent, f"ooc-naive-{n}"], "hosts": BIG, "mem_gb": 100, "priority": 2,
+                            "notes": f"{n} netlist from ooc-naive-{n} swapped into {parent}; optimization after the swap: {opt}."})
+    return out
+
+
 if __name__ == "__main__":
-    json.dump({"elab": elab, "wave1": wave1, "wave2": wave2, "flops": flops, "small": small}[sys.argv[1]](), sys.stdout, indent=1)
+    json.dump({"elab": elab, "wave1": wave1, "wave2": wave2, "inc": inc, "flops": flops, "small": small}[sys.argv[1]](), sys.stdout, indent=1)

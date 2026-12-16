@@ -51,6 +51,9 @@ Run one scheduler only, on a15. It starts jobs over SSH on a15 (8 slots), firesi
 | `settings`, `confs` | Extra Hammer keys; extra Hammer config files |
 | `rtl` | `hoist`: use the rewritten copies of LSU and TLToAXI4 (below). Required for any run that contains the core |
 | `syn_from`, `placement` | For `par`: the synthesis run to continue; placement constraints |
+| `boundary_from` | `{run, slot}`: constrain a block run with the SDC extracted for that slot of a full-chip run |
+| `inc` | `{parent, child, slot, opt}`: incremental swap (below) instead of a synthesis from RTL |
+| `floorplan`, `mem_gb` | Automatic floorplan `{std_area_mm2 or from_run, util}`; memory the scheduler must find free before launch |
 
 ## Boundary extraction
 
@@ -58,6 +61,17 @@ After a synthesis with `extract`, a second short Genus session loads the saved d
 `tcl/pf_extract.tcl`, writing `syn-rundir/pfstudy/<slot>.0.*`: instance area, what boundary optimization changed,
 slack through every pin, worst paths in, out and inside, and the instance's in-context constraints as SDC
 (`create_derived_design -sdc_only`). It can be re-run by hand: `source enter; $GENUS_BIN -files pfstudy_extract.tcl`.
+
+## Incremental swap (`inc`)
+
+`tcl/pf_inc.tcl` loads the parent's final database (`pre_run_genus` of a full-chip run), reads the child's mapped
+netlist (every module renamed `pfinc_<name>` so names cannot collide), re-links the prefetcher instance to it with
+`change_link`, and then, by `opt`: `none` reports only (the block netlist timed in context), `local` runs `syn_opt`
+with every module outside the prefetcher preserved, `all` runs `syn_opt` on the whole chip. It writes the same
+reports and boundary extraction as a synthesis run, so the database treats it as one. A child pin that the parent's
+prefetcher does not have would float, so the run refuses; the stub base (`base-S-h2`) has every PFIO pin in every
+slot and accepts any child. `syn_opt` on an unchanged netlist already moves area by about 2%: compare against the
+`inc-*-control-all` runs, not against the parent.
 
 ## RTL rewrite for Genus elaboration (`rtl: hoist`)
 

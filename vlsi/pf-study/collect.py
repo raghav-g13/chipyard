@@ -296,11 +296,13 @@ def main():
             mm = None
         met.update(derived(t, met))
         cfg = {k: r[k] for k in ("config", "top", "clock", "clock_ports", "sdc_files", "settings", "boundary_opto", "extract", "confs", "syn_from",
-                                 "placement_note", "model", "after", "hosts", "pre_generic_tcl", "post_map_tcl") if k in r}
+                                 "placement_note", "model", "after", "hosts", "pre_generic_tcl", "post_map_tcl", "rtl", "elab", "inc", "inc_pins",
+                                 "boundary_from", "floorplan", "mem_gb") if k in r}
         steps = r.get("steps", [])
         con.execute("INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (rid, seq, kind, r.get("technique"), r.get("config"), top, r.get("prefetcher"), r.get("family"), r.get("slot"),
-                     r.get("parent_run_id"), r.get("base_run_id"), r["host"], ver, r["status"], r.get("failure"), r["started"], r.get("ended"),
+                     r.get("parent_run_id") or (r.get("inc") or {}).get("parent") or r.get("syn_from"),
+                     r.get("base_run_id") or (r.get("boundary_from") or {}).get("run"), r["host"], ver, r["status"], r.get("failure"), r["started"], r.get("ended"),
                      wall, r.get("cpu_s"), r.get("peak_mem_mb"), steps[-1]["log"] if steps else None, rd, json.dumps(cfg, sort_keys=True),
                      json.dumps(r.get("git")), json.dumps(steps), "; ".join([r.get("notes") or ""] + r.get("warnings", [])).strip("; ") or None))
         if kind in ("syn", "par"):
