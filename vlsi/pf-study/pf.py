@@ -236,6 +236,7 @@ def run_par(spec, rd, rec):
     syn_out = f"{syn_rd}/syn-rundir/syn-output-full.json"
     if not os.path.exists(syn_out):
         return 1, f"{syn_out} missing"
+    rec["top"] = spec["top"] = (read_json(f"{syn_rd}/run.json") or {}).get("top", spec["top"])   # resolves "slot:<S>"
     rc = timed("syn-to-par", hammer("syn-to-par", [syn_out], rd, f"{rd}/par-input.json"), rd, rec)
     if rc != 0:
         return rc, last_error(f"{rd}/syn-to-par.log") or "syn-to-par failed"

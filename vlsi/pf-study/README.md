@@ -53,6 +53,7 @@ Run one scheduler only, on a15. It starts jobs over SSH on a15 (8 slots), firesi
 | `syn_from`, `placement` | For `par`: the synthesis run to continue; placement constraints |
 | `boundary_from` | `{run, slot}`: constrain a block run with the SDC extracted for that slot of a full-chip run |
 | `inc` | `{parent, child, slot, opt}`: incremental swap (below) instead of a synthesis from RTL |
+| `hier` | `{step, blocks, sdc, syn_from, children, util}`: one step of the bottom-up ILM flow (below) |
 | `floorplan`, `mem_gb` | Automatic floorplan `{std_area_mm2 or from_run, util}`; memory the scheduler must find free before launch |
 
 ## Boundary extraction
@@ -61,6 +62,21 @@ After a synthesis with `extract`, a second short Genus session loads the saved d
 `tcl/pf_extract.tcl`, writing `syn-rundir/pfstudy/<slot>.0.*`: instance area, what boundary optimization changed,
 slack through every pin, worst paths in, out and inside, and the instance's in-context constraints as SDC
 (`create_derived_design -sdc_only`). It can be re-run by hand: `source enter; $GENUS_BIN -files pfstudy_extract.tcl`.
+
+## Bottom-up ILM flow (`hier`)
+
+Hammer's hierarchical flow, one study run per step, each in its own run directory (no shared `obj_dir`):
+
+| Step | Kind | What runs | Output used by the next step |
+|---|---|---|---|
+| `block-syn` | `syn` | `syn-<Module>` with a generated `hier-conf.json` (ChipTop over `blocks`) | `syn-<Module>/syn-output-full.json` |
+| `block-par` | `par` | `syn-to-par`, then `par-<Module>` on an automatic floorplan sized from the block synthesis | `par-<Module>/par-output-full.json` (ILM) |
+| `top-syn` | `syn` | `hier-par-to-syn`, then `syn-ChipTop` reading every block's ILM; then boundary extraction | reports, `pfstudy/` |
+
+Blocks are constrained like out-of-context runs: `sdc: naive` (50% IO budget) or `sdc: {run: <full-chip run>}` (the
+slot's extracted boundary SDC). Hammer's `hier-par-to-syn` keeps only the last block's ILM when given several block
+results, so `top-syn` passes the others through `sibling-ilms.json`. Run A (`specs.py ilmA`) uses the three
+prefetchers of the DPC4 stack as blocks.
 
 ## Incremental swap (`inc`)
 
