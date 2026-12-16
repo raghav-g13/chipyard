@@ -121,9 +121,11 @@ def lib_entries(name, base):
 
 
 def flop_module(m):
-    """Synthesizable <mem>_ext: a register array with registered read addresses (what a SyncReadMem is without a macro)."""
+    """Synthesizable <mem>_ext: a register array with registered read addresses (what a SyncReadMem is without a macro).
+    All write ports share one always block (a later port wins on a same-address collision); separate blocks would make
+    the array multiply driven, and Genus then removes it."""
     aw, w, d, g = max(1, (m["depth"] - 1).bit_length()), m["width"], m["depth"], m["mask_gran"]
-    decl, body, n = [], [f"  reg [{w - 1}:0] ram [0:{d - 1}];"], {"read": 0, "write": 0, "rw": 0}
+    decl, body, writes, wclk, n = [], [f"  reg [{w - 1}:0] ram [0:{d - 1}];"], [], None, {"read": 0, "write": 0, "rw": 0}
 
     def write(en, addr, data, mask, masked):
         if not masked:
@@ -141,13 +143,18 @@ def flop_module(m):
         elif kind == "write":
             P = f"W{i}"
             decl += [f"input [{aw - 1}:0] {P}_addr", f"input {P}_en", f"input {P}_clk", f"input [{w - 1}:0] {P}_data"] + ([f"input [{w // g - 1}:0] {P}_mask"] if masked else [])
-            body += [f"  always @(posedge {P}_clk) begin"] + write(f"{P}_en", f"{P}_addr", f"{P}_data", f"{P}_mask", masked) + ["  end"]
+            writes += write(f"{P}_en", f"{P}_addr", f"{P}_data", f"{P}_mask", masked)
+            wclk = wclk or f"{P}_clk"
         else:
             P = f"RW{i}"
             decl += [f"input [{aw - 1}:0] {P}_addr", f"input {P}_en", f"input {P}_clk", f"input {P}_wmode", f"input [{w - 1}:0] {P}_wdata",
                      f"output [{w - 1}:0] {P}_rdata"] + ([f"input [{w // g - 1}:0] {P}_wmask"] if masked else [])
-            body += [f"  reg [{aw - 1}:0] {P}_addr_q;", f"  always @(posedge {P}_clk) begin", f"    if ({P}_en && !{P}_wmode) {P}_addr_q <= {P}_addr;"]
-            body += write(f"{P}_en && {P}_wmode", f"{P}_addr", f"{P}_wdata", f"{P}_wmask", masked) + ["  end", f"  assign {P}_rdata = ram[{P}_addr_q];"]
+            body += [f"  reg [{aw - 1}:0] {P}_addr_q;", f"  always @(posedge {P}_clk) if ({P}_en && !{P}_wmode) {P}_addr_q <= {P}_addr;",
+                     f"  assign {P}_rdata = ram[{P}_addr_q];"]
+            writes += write(f"{P}_en && {P}_wmode", f"{P}_addr", f"{P}_wdata", f"{P}_wmask", masked)
+            wclk = wclk or f"{P}_clk"
+    if writes:
+        body += [f"  always @(posedge {wclk}) begin"] + writes + ["  end"]
     return f"module {m['name']}(\n  " + ",\n  ".join(decl) + "\n);\n" + "\n".join(body) + "\nendmodule\n\n"
 
 
