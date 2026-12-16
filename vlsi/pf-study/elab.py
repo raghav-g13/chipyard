@@ -165,7 +165,7 @@ def find_slots(node, path, parent_mod, out):
     if mod in out["mem_macros"]:     # a memory wrapper: record every macro instance under it, for floorplanning
         out["macro_insts"] += [{"path": f"{full}/{inst}", "macro": macro} for macro, inst in out["mem_macros"][mod]]
         out["mem_instances"][mod] = out["mem_instances"].get(mod, 0) + 1
-    if mod.endswith("Prefetcher") and not mod.startswith("StudyTL"):
+    if re.fullmatch(r"\w*Prefetcher(_\d+)?", mod) and not mod.startswith("StudyTL"):   # firtool may add _<n> when it cannot deduplicate
         slot = "L1D" if name == "spf" else "L2" if "coupler_from_boom_tile" in full else "LLC" if "coupler_from_cluster" in full else None
         if slot:
             out["slots"].append({"slot": slot, "module": mod, "inst": full})

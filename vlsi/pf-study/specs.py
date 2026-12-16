@@ -3,6 +3,8 @@
 
   elab    one elaboration per config
   wave1   base runs, ground truth, naive out-of-context
+  wave2   out-of-context with boundary constraints extracted from base-B-h and base-S-h2
+Full-chip runs carry the suffix -h: they use the rewritten LSU and TLToAXI4 ("rtl": "hoist", see README).
 Fields are documented in README.md. Module names are resolved at run time from each config's elab.json
 ("slot:L1D", extract "slots", boundary_opto "slots:false"), so everything can be queued up front.
 """
@@ -32,21 +34,22 @@ def elab():
 
 def chip(run_id, config, technique, prefetcher, slot="all", family=None, **kw):
     return dict({"run_id": run_id, "kind": "syn", "technique": technique, "config": config, "top": "ChipTop", "prefetcher": prefetcher,
-                 "family": family, "slot": slot, "extract": "slots", "after": [f"elab-{config}"], "hosts": BIG, "priority": 2}, **kw)
+                 "family": family, "slot": slot, "extract": "slots", "after": [f"elab-{config}"], "hosts": BIG, "priority": 2,
+                 "rtl": "hoist", "mem_gb": 120}, **kw)
 
 
 def wave1():
     d = "DPC4StackBloom3LConfig"
     out = [
-        chip("base-A", d, "topdown", BASES[d], notes="Base, full boundary optimization everywhere."),
-        chip("base-B", d, "topdown-pfboundary", BASES[d], boundary_opto="slots:false",
+        chip("base-A-h", d, "topdown", BASES[d], notes="Base, full boundary optimization everywhere."),
+        chip("base-B-h", d, "topdown-pfboundary", BASES[d], boundary_opto="slots:false",
              notes="Base with boundary_opto=false on the three prefetcher modules only; source of boundary SDCs."),
-        chip("base-S", "StubAllBloom3LConfig", "topdown-stub", "Stub", boundary_opto="slots:false",
+        chip("base-S-h2", "StubAllBloom3LConfig", "topdown-stub", "Stub", boundary_opto="slots:false",
              notes="Stub prefetcher (a flop on every pin) in all slots; environment-only boundary SDCs."),
     ]
     for n in GROUND_TRUTH:
         slot, fam, cfg = ALL[n]
-        out.append(chip(f"gt-{n}", cfg, "topdown", n, slot=slot, family=fam, priority=3, notes="Ground truth: full chip, in context."))
+        out.append(chip(f"gt-{n}-h", cfg, "topdown", n, slot=slot, family=fam, priority=3, notes="Ground truth: full chip, in context."))
     for n, (slot, fam, cfg) in ALL.items():
         out.append({"run_id": f"ooc-naive-{n}", "kind": "syn", "technique": "ooc-naive", "config": cfg, "top": f"slot:{slot}", "prefetcher": n,
                     "family": fam, "slot": slot, "clock_ports": ["clock"], "sdc_files": [f"{HERE}/sdc/ooc_io50.sdc"], "sdc_source": "naive: 50% IO budget",
@@ -71,14 +74,25 @@ def small():
     """Reduced-cache design for the physical runs: logical synthesis, then place-and-route on an automatic floorplan."""
     c = "DPC4StackBloom3LSmallCacheConfig"
     return [
-        chip("small-syn", c, "topdown", BASES["DPC4StackBloom3LConfig"], mem_gb=150, hosts=SMALL, priority=1,
+        chip("small-syn-h", c, "topdown", BASES["DPC4StackBloom3LConfig"], hosts=SMALL, priority=1,
              notes="Reduced-cache base (128 KiB L2, 512 KiB L3) for physical runs."),
-        {"run_id": "small-par", "kind": "par", "technique": "par", "config": c, "top": "ChipTop", "prefetcher": BASES["DPC4StackBloom3LConfig"],
-         "slot": "all", "syn_from": "small-syn", "floorplan": {"util": 0.45}, "settings": {"par.inputs.gds_merge": False}, "after": ["small-syn"],
+        {"run_id": "small-par-h", "kind": "par", "technique": "par", "config": c, "top": "ChipTop", "prefetcher": BASES["DPC4StackBloom3LConfig"],
+         "slot": "all", "syn_from": "small-syn-h", "floorplan": {"util": 0.45}, "settings": {"par.inputs.gds_merge": False}, "after": ["small-syn-h"],
          "mem_gb": 100, "hosts": ["firesim1", "a15", "amd3"], "priority": 1,
          "notes": "Automatic floorplan (floorplan.py), best effort. No GDS merge: estimated macros have no layout."},
     ]
 
 
+def wave2():
+    """Each pick alone, constrained by what its slot sees in a full-chip base run (create_derived_design -sdc_only)."""
+    out = []
+    for src, tag, what in (("base-B-h", "B", "the real DPC4 stack"), ("base-S-h2", "S", "the stub prefetchers")):
+        for n, (slot, fam, cfg) in ALL.items():
+            out.append({"run_id": f"ooc-{tag}-{n}", "kind": "syn", "technique": f"ooc-{tag}", "config": cfg, "top": f"slot:{slot}", "prefetcher": n,
+                        "family": fam, "slot": slot, "boundary_from": {"run": src, "slot": slot}, "after": [src, f"elab-{cfg}"], "hosts": SMALL,
+                        "priority": 1, "notes": f"Prefetcher module alone, boundary constraints of the {slot} slot of {src} ({what})."})
+    return out
+
+
 if __name__ == "__main__":
-    json.dump({"elab": elab, "wave1": wave1, "flops": flops, "small": small}[sys.argv[1]](), sys.stdout, indent=1)
+    json.dump({"elab": elab, "wave1": wave1, "wave2": wave2, "flops": flops, "small": small}[sys.argv[1]](), sys.stdout, indent=1)
