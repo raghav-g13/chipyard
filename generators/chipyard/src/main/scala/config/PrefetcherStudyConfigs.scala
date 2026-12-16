@@ -237,3 +237,16 @@ class IPStrideSkipZeroL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefet
 class IPCPL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(IPCPParams()) ++ new StudyBaseBloom3LConfig)
 class BOPL2Bloom3LConfig extends Config(new WithStudyL2Prefetcher(BOPParams()) ++ new StudyBaseBloom3LConfig)
 class MLOPL2Bloom3LConfig extends Config(new WithStudyL2Prefetcher(MLOPParams()) ++ new StudyBaseBloom3LConfig)
+
+// ------------------------------------------------------------------ synthesis study (vlsi/pf-study)
+// Configs the sky130 fast-synthesis study needs on BLOOM 3-level that the family steps above do not cover.
+/** barf.study.StubParams in every slot: a synthesis-only block with a flop on every slot pin. Do not simulate. */
+class StubAllBloom3LConfig extends Config(
+  new WithStudyLLCPrefetcher(StubParams()) ++
+  new WithStudyL2Prefetcher(StubParams()) ++
+  new WithStudyBoomL1DPrefetcher(StubParams()) ++
+  new StudyBaseBloom3LConfig)
+class EDPL1DBloom3LConfig extends Config(new WithStudyBoomL1DPrefetcher(EDPParams()) ++ new StudyBaseBloom3LConfig)
+class AMPML2Bloom3LConfig extends Config(new WithStudyL2Prefetcher(AMPMParams()) ++ new StudyBaseBloom3LConfig)
+class SPPL2Bloom3LConfig extends Config(new WithStudyL2Prefetcher(SPPParams(SPPConfig.spp.copy(issueLowTier = true))) ++ new StudyBaseBloom3LConfig)
+class PythiaL2Bloom3LConfig extends Config(new WithStudyL2Prefetcher(PythiaParams()) ++ new StudyBaseBloom3LConfig)   // FLAG: PC-free features
