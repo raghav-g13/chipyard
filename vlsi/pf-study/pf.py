@@ -348,7 +348,17 @@ def run_hier(spec, rd, rec):
         write_json(f"{rd}/sibling-ilms.json", {"vlsi.inputs.ilms": others})
         rc = timed("hier-par-to-syn", hammer("hier-par-to-syn", [outs[-1], f"{rd}/sibling-ilms.json"], rd, f"{rd}/syn-input.json"), rd, rec)
         if rc == 0:
+            # Hammer's Genus plugin reads the ILMs of par.outputs.output_ilms (the direct children), which here still
+            # holds only the last block: make it the full list, or the other blocks are synthesized from RTL.
+            si = read_json(f"{rd}/syn-input.json")
+            si["par.outputs.output_ilms"] = si["vlsi.inputs.ilms"]
+            write_json(f"{rd}/syn-input.json", si)
+            if sorted(i["module"] for i in si["vlsi.inputs.ilms"]) != sorted(h["blocks"]):
+                return 1, f"ILM list {[i['module'] for i in si['vlsi.inputs.ilms']]} does not match blocks {h['blocks']}"
             rc = timed("syn", hammer(f"syn-{mod}", [f"{rd}/syn-input.json"], rd, f"{rd}/syn-hammer-out.json"), rd, rec)
+            tcl = open(f"{rd}/syn-{mod}/syn.tcl").read() if os.path.exists(f"{rd}/syn-{mod}/syn.tcl") else ""
+            if any(f"-module_name {b}" not in tcl for b in h["blocks"]):
+                return 1, "top-level synthesis did not read every block ILM"
         ok = os.path.exists(f"{rd}/syn-{mod}/syn-output-full.json")
         if rc == 0 and ok:
             sd = rec["tool_dir"]
