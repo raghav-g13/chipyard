@@ -130,7 +130,8 @@ def syn_metrics(r, sd):
         for pat, name, unit, scale in [(r"^Slack \(ps\):", "setup_wns", "ns", 1e-3), (r"^TNS \(ps\):", "setup_tns", "ns", 1e-3),
                                        (r"^Failing Paths:", "setup_violating_paths", "", 1), (r"^Cell Area:", "cell_area_um2", "um2", 1),
                                        (r"^Leaf Instances:", "instances", "", 1)]:
-            v = col(pat, view, i)
+            # area and instance counts follow the last view's block, so search the whole report for them
+            v = col(pat, txt if unit == "um2" or name == "instances" else view, i)
             if v is not None:
                 met[(name + sfx, D)] = (v * scale, unit)
         for grp in ("R2R", "I2R", "R2O", "I2O"):
