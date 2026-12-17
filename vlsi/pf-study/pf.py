@@ -352,6 +352,19 @@ def run_hier(spec, rd, rec):
             # holds only the last block: make it the full list, or the other blocks are synthesized from RTL.
             si = read_json(f"{rd}/syn-input.json")
             si["par.outputs.output_ilms"] = si["vlsi.inputs.ilms"]
+            if h.get("ilm_sdc") == "no-transitions":
+                # Each post-route ILM SDC is one set_annotated_transition [get_pins -hierarchical ...] per block pin, and
+                # Genus reads every file once per view at about 0.2 s a pin on the full chip (hours per block). Hand it
+                # copies without those lines; the set_case_analysis lines stay.
+                os.makedirs(f"{rd}/ilm-sdc", exist_ok=True)
+                for i in si["vlsi.inputs.ilms"]:
+                    light = []
+                    for src in i.get("sdcs", []):
+                        dst = f"{rd}/ilm-sdc/{os.path.basename(src)}"
+                        with open(src) as fi, open(dst, "w") as fo:
+                            fo.writelines(ln for ln in fi if not ln.startswith("set_annotated_transition"))
+                        light.append(dst)
+                    i["sdcs"] = light
             write_json(f"{rd}/syn-input.json", si)
             if sorted(i["module"] for i in si["vlsi.inputs.ilms"]) != sorted(h["blocks"]):
                 return 1, f"ILM list {[i['module'] for i in si['vlsi.inputs.ilms']]} does not match blocks {h['blocks']}"
