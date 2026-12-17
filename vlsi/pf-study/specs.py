@@ -149,5 +149,22 @@ def blockpar():
             for n, (slot, fam, cfg) in ALL.items() if n not in ("IPCP", "SPP", "BertiGO")]
 
 
+def wave3():
+    """Coverage for every pick once the pilot results were in: ground truth for the picks that had none, and the
+    incremental technique that matched ground truth in the pilot (swap into the stub base, re-optimize the whole chip)
+    for the picks it had not been run on. Full-chip synthesis stays off firesim1, where syn_generic takes about twice as long."""
+    out = []
+    for n, (slot, fam, cfg) in PICKS.items():
+        if n not in GROUND_TRUTH:
+            out.append(chip(f"gt-{n}-h", cfg, "topdown", n, slot=slot, family=fam, priority=3, hosts=["amd3", "a15"],
+                            notes="Ground truth: full chip, in context."))
+        if n not in ("Berti", "Bingo"):
+            out.append({"run_id": f"inc-S-{n}-all", "kind": "syn", "technique": "inc-S-all", "config": cfg, "top": "ChipTop",
+                        "prefetcher": n, "family": fam, "slot": slot, "inc": {"parent": "base-S-h2", "child": f"ooc-naive-{n}", "slot": slot, "opt": "all"},
+                        "after": ["base-S-h2", f"ooc-naive-{n}"], "hosts": ["amd3", "a15"], "mem_gb": 100, "priority": 2,
+                        "notes": f"{n} netlist from ooc-naive-{n} swapped into base-S-h2; optimization after the swap: all."})
+    return out
+
+
 if __name__ == "__main__":
-    json.dump({"elab": elab, "wave1": wave1, "wave2": wave2, "inc": inc, "ilmA": ilm, "flops": flops, "small": small, "blockpar": blockpar}[sys.argv[1]](), sys.stdout, indent=1)
+    json.dump({"elab": elab, "wave1": wave1, "wave2": wave2, "inc": inc, "ilmA": ilm, "flops": flops, "small": small, "blockpar": blockpar, "wave3": wave3}[sys.argv[1]](), sys.stdout, indent=1)
