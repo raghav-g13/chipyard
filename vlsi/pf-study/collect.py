@@ -348,11 +348,12 @@ def main():
     con.commit()
     for table in ("runs", "targets", "metrics", "artifacts", "run_summary", "pf_compare"):
         cur = con.execute(f"SELECT * FROM {table}")
-        with open(f"{DB_DIR}/{table}.csv.tmp", "w", newline="") as f:
+        part = f"{DB_DIR}/.{table}.csv.{os.getpid()}"   # per-process name: two collectors may run at once
+        with open(part, "w", newline="") as f:
             w = csv.writer(f)
             w.writerow([c[0] for c in cur.description])
             w.writerows(cur)
-        os.replace(f"{DB_DIR}/{table}.csv.tmp", f"{DB_DIR}/{table}.csv")
+        os.replace(part, f"{DB_DIR}/{table}.csv")
     con.close()
     os.replace(tmp, f"{DB_DIR}/runs.sqlite")
     print(f"wrote {DB_DIR}/runs.sqlite ({len(recs)} runs)")
