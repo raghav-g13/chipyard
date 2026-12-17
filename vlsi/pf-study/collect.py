@@ -192,6 +192,24 @@ def syn_metrics(r, sd):
         for key in [("cell_area_um2", D), ("cell_area_um2_linked", D), ("macro_area_um2", D), ("area_um2", (r.get("inc") or {}).get("slot"))]:
             if key in met:
                 met[key] = (met[key][0] + fix, met[key][1])
+    # ILM top-level synthesis: each block is an interface-logic model, so the chip report counts only its boundary logic.
+    # Record what was counted, the blocks' full synthesized area, and the chip area with the full blocks put back.
+    h = r.get("hier") or {}
+    if h.get("step") == "top-syn" and ("cell_area_um2", D) in met:
+        rpt, ilm, full = read(f"{sd}/reports/final_area.rpt"), 0.0, 0.0
+        for child in h.get("children", []):
+            c = read_json(f"{RUNS}/{child}/run.json") or {}
+            mod, src = c.get("top"), (c.get("hier") or {}).get("syn_from")
+            a = re.search(rf"^\s+\S+\s+{mod}\s+\d+\s+([\d.]+)", rpt, re.M)
+            b = re.search(rf"^{mod}\s+\S+\s+\d+\s+([\d.]+)", read(f"{RUNS}/{src}/syn-{mod}/reports/final_area.rpt"), re.M)
+            if not (a and b):
+                ilm = full = None
+                break
+            ilm, full = ilm + float(a.group(1)), full + float(b.group(1))
+        if full:
+            met[("ilm_counted_area_um2", D)] = (ilm, "um2")
+            met[("ilm_blocks_full_area_um2", D)] = (full, "um2")
+            met[("cell_area_with_blocks_um2", D)] = (met[("cell_area_um2", D)][0] - ilm + full, "um2")
     # a block-level run is the prefetcher itself: mirror its numbers under the slot so techniques line up
     if slot and slot != "all" and r.get("top") != "ChipTop":
         for src, dst in (("cell_area_um2", "area_um2"), ("setup_wns", "setup_wns"), ("setup_wns_r2r", "setup_wns_internal"),
