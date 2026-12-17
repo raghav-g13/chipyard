@@ -166,5 +166,17 @@ def wave3():
     return out
 
 
+def tight():
+    """Naive out-of-context synthesis at 20 ns and 10 ns. At 40 ns Genus stops once timing is met, so most prefetchers
+    report zero slack and their critical paths cannot be ranked; an over-constrained run shows what each can reach.
+    BertiGO is left out (it already misses 40 ns by 157 ns)."""
+    return [{"run_id": f"ooc-naive-{n}-p{per}", "kind": "syn", "technique": f"ooc-naive-p{per}", "config": cfg, "top": f"slot:{slot}", "prefetcher": n,
+             "family": fam, "slot": slot, "clock_ports": ["clock"], "clock": {"period_ns": float(per)},
+             "sdc_files": [f"{HERE}/sdc/ooc_io50_p{per}.sdc"], "sdc_source": f"naive: 50% IO budget of a {per} ns clock",
+             "after": [f"elab-{cfg}"], "hosts": ["amd3", "firesim1", "a15"], "priority": pri,
+             "notes": f"Prefetcher module alone at a {per} ns clock, 50% input/output delay."}
+            for per, pri in ((20, 2), (10, 3)) for n, (slot, fam, cfg) in ALL.items() if n != "BertiGO"]
+
+
 if __name__ == "__main__":
-    json.dump({"elab": elab, "wave1": wave1, "wave2": wave2, "inc": inc, "ilmA": ilm, "flops": flops, "small": small, "blockpar": blockpar, "wave3": wave3}[sys.argv[1]](), sys.stdout, indent=1)
+    json.dump({"elab": elab, "wave1": wave1, "wave2": wave2, "inc": inc, "ilmA": ilm, "flops": flops, "small": small, "blockpar": blockpar, "wave3": wave3, "tight": tight}[sys.argv[1]](), sys.stdout, indent=1)
