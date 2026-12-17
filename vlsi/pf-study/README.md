@@ -89,6 +89,15 @@ prefetcher does not have would float, so the run refuses; the stub base (`base-S
 slot and accepts any child. `syn_opt` on an unchanged netlist already moves area by about 2%: compare against the
 `inc-*-control-all` runs, not against the parent.
 
+Memory-macro models are generated per config, so a parent database usually lacks the child's macros. `pf.py` passes
+the missing `.lib` files and the script adds them with `update_library_set` (about 6 minutes on a full-chip
+database). Their LEFs cannot be added to a restored session, so Genus counts those macros as zero area (PHYS-141);
+`collect.py` adds their library area back and records the amount as `macro_area_added_um2`. Genus reports a failed
+`read_netlist` or `change_link` as a message, not a Tcl error, so the script checks each step by its effect and
+exits with code 2 on failure. The summary report of an incremental run has three columns (the parent's `final`,
+`*linked` after the swap, and its own `final1`): the database stores the last as the run's numbers and the
+`*linked` column as `<metric>_linked`.
+
 ## RTL rewrite for Genus elaboration (`rtl: hoist`)
 
 firtool writes a table read `VEC[idx]` out at every use, and Genus builds one mux per copy during `elaborate`. The

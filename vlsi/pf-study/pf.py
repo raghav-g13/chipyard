@@ -409,6 +409,9 @@ def run_inc(spec, rd, rec):
     for f in ("mmmc.tcl", "enter"):
         shutil.copy(f"{psd}/{f}", f"{sd}/{f}")
     child_v = child_top = ""
+    libsets = lambda path: {n: l.split() for n, l in re.findall(  # noqa: E731
+        r"^create_library_set -name (\S+) -timing \[list ([^\]]*)\]", open(path).read(), re.M)}
+    extra = {}
     if inc.get("child"):
         crun = read_json(f"{RUNS}/{inc['child']}/run.json")
         src = f"{RUNS}/{inc['child']}/syn-rundir/{crun['top']}.mapped.v" if crun and crun["status"] == "complete" else None
@@ -419,6 +422,12 @@ def run_inc(spec, rd, rec):
         child_v, child_top = f"{sd}/child.v", "pfinc_" + crun["top"]
         with open(child_v, "w") as f:
             f.write(txt)
+        # Memory-macro models are generated per config: give the parent session the child's libraries it lacks.
+        have = libsets(f"{sd}/mmmc.tcl")
+        for n, libs in libsets(f"{RUNS}/{inc['child']}/syn-rundir/mmmc.tcl").items():
+            names = {os.path.basename(x) for x in have.get(n, [])}
+            extra[n] = [x for x in libs if os.path.basename(x) not in names]
+        rec["inc_extra_libs"] = {n: len(v) for n, v in extra.items()}
         port = lambda sv, mod: set(re.findall(r"^\s*(?:input|output)\s+(?:\[[^\]]*\]\s*)?(\w+)", re.search(  # noqa: E731
             r"^module %s\b(.*?)^\);" % mod, open(sv).read(), re.M | re.S).group(1), re.M))
         celab = read_json(f"{ELAB}/{crun.get('elab') or crun['config']}/elab.json")
@@ -431,7 +440,8 @@ def run_inc(spec, rd, rec):
     inst = pslot["inst"].split("/", 1)[1]
     with open(f"{sd}/pf_inc_run.tcl", "w") as f:
         f.write(f"set pf_parent_db {psd}/pre_run_genus\nset pf_top {top}\nset pf_inst {inst}\nset pf_child_v {{{child_v}}}\n"
-                f"set pf_child_top {{{child_top}}}\nset pf_opt {inc.get('opt', 'none')}\nset pf_view {mm.group(1)}\nsource {HERE}/tcl/pf_inc.tcl\n")
+                f"set pf_child_top {{{child_top}}}\nset pf_opt {inc.get('opt', 'none')}\nset pf_view {mm.group(1)}\n"
+                f"set pf_extra_libs {{{' '.join('%s {%s}' % (n, ' '.join(v)) for n, v in extra.items() if v)}}}\nsource {HERE}/tcl/pf_inc.tcl\n")
     env = parse_enter(f"{sd}/enter")
     rc = timed("syn", [env["GENUS_BIN"], "-no_gui", "-batch", "-files", "pf_inc_run.tcl", "-log", "genus"], sd, rec, env=env)
     if rc != 0 or not os.path.exists(f"{sd}/reports/final.rpt") or "PFSTUDY-ERROR" in open(f"{rd}/syn.log", errors="ignore").read():

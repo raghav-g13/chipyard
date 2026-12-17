@@ -115,16 +115,31 @@ def syn_metrics(r, sd):
     met, D = {}, "design"
     txt = read(f"{sd}/reports/final.rpt")
     view = txt.split("View :")[1] if "View :" in txt else txt
-    for pat, name, unit, scale in [(r"^Slack \(ps\):\s+(-?[\d,]+)", "setup_wns", "ns", 1e-3), (r"^TNS \(ps\):\s+(-?[\d,]+)", "setup_tns", "ns", 1e-3),
-                                   (r"^Failing Paths:\s+([\d,]+)", "setup_violating_paths", "", 1), (r"^Cell Area:\s+([\d,.]+)", "cell_area_um2", "um2", 1),
-                                   (r"^Leaf Instances:\s+([\d,]+)", "instances", "", 1), (r"^Total Memory \(MB\):\s+([\d,.]+)", "genus_memory_mb", "MB", 1)]:
-        m = re.search(pat, view, re.M)
-        if m:
-            met[(name, D)] = (num(m.group(1)) * scale, unit)
-    for grp in ("R2R", "I2R", "R2O", "I2O"):
-        m = re.search(rf"^Slack \(ps\):.*?^\s+{grp} \(ps\):\s+(-?[\d,]+)", view, re.M | re.S)
-        if m:
-            met[(f"setup_wns_{grp.lower()}", D)] = (num(m.group(1)) * 1e-3, "ns")
+    # One column per write_reports tag. A run restored from a parent database (incremental swap) has the parent's
+    # "final" column first, then "*linked" (after the swap) and its own final ("final1"): the last column is this run's.
+    hdr = re.search(r"^Metric\s+(.*)$", txt, re.M)
+    cols = hdr.group(1).split() if hdr else ["final"]
+
+    def col(pat, text, i=-1):
+        m = re.search(pat + r"[ \t]+(.*)$", text, re.M)
+        v = m.group(1).split() if m else []
+        return num(v[i]) if len(v) == len(cols) and re.fullmatch(r"-?[\d,.]+", v[i]) else None
+
+    slack_block = view[view.find("Slack (ps):"):view.find("TNS (ps):")] if "Slack (ps):" in view else ""
+    for i, sfx in [(-1, "")] + ([(cols.index("*linked"), "_linked")] if "*linked" in cols else []):
+        for pat, name, unit, scale in [(r"^Slack \(ps\):", "setup_wns", "ns", 1e-3), (r"^TNS \(ps\):", "setup_tns", "ns", 1e-3),
+                                       (r"^Failing Paths:", "setup_violating_paths", "", 1), (r"^Cell Area:", "cell_area_um2", "um2", 1),
+                                       (r"^Leaf Instances:", "instances", "", 1)]:
+            v = col(pat, view, i)
+            if v is not None:
+                met[(name + sfx, D)] = (v * scale, unit)
+        for grp in ("R2R", "I2R", "R2O", "I2O"):
+            v = col(rf"^\s+{grp} \(ps\):", slack_block, i)
+            if v is not None:
+                met[(f"setup_wns_{grp.lower()}{sfx}", D)] = (v * 1e-3, "ns")
+    m = re.search(r"^Total Memory \(MB\):\s+([\d,.]+)", view, re.M)
+    if m:
+        met[("genus_memory_mb", D)] = (num(m.group(1)), "MB")
     for cls, cnt, area in re.findall(r"^(timing_model|sequential|inverter|buffer|logic|clock_gating_integrated_cell)\s+(\d+)\s+([\d.]+)\s+[\d.]+", read(f"{sd}/reports/final_gates.rpt"), re.M):
         name = {"timing_model": "macro", "clock_gating_integrated_cell": "clock_gate"}.get(cls, cls)
         met[(f"{name}_count", D)] = (float(cnt), "")
@@ -163,6 +178,19 @@ def syn_metrics(r, sd):
         met[("boundary_opt_pin_changes", tag)] = (float(len(chg)), "pins")
         for sub, cnt, area in re.findall(r"^\s*\S+\s+(\S+)\s+(\d+)\s+([\d.]+)\s+[\d.]+\s+[\d.]+\s*$", read(f"{b}.area.rpt"), re.M)[:1]:
             met[("cells", tag)] = (float(cnt), "")
+    # Incremental swap: macros whose libraries were added to the parent session have no LEF there, and Genus (area from
+    # LEF) counts them as zero area (PHYS-141). Timing is unaffected. Add their library area back, and record how much.
+    fix, gates = 0.0, read(f"{sd}/reports/final_gates.rpt")
+    for lib in re.findall(r"(/[^\s{}]+_ss_100C_1v60\.lib)", read(f"{sd}/pf_inc_run.tcl")):
+        m = re.search(r"cell \((\w+)\) \{\s*area : ([\d.e+]+);", read(lib))
+        z = re.search(rf"^{m.group(1)}\s+(\d+)\s+0\.000\s", gates, re.M) if m else None
+        if z:
+            fix += int(z.group(1)) * float(m.group(2))
+    if fix:
+        met[("macro_area_added_um2", D)] = (fix, "um2")
+        for key in [("cell_area_um2", D), ("cell_area_um2_linked", D), ("macro_area_um2", D), ("area_um2", (r.get("inc") or {}).get("slot"))]:
+            if key in met:
+                met[key] = (met[key][0] + fix, met[key][1])
     # a block-level run is the prefetcher itself: mirror its numbers under the slot so techniques line up
     if slot and slot != "all" and r.get("top") != "ChipTop":
         for src, dst in (("cell_area_um2", "area_um2"), ("setup_wns", "setup_wns"), ("setup_wns_r2r", "setup_wns_internal"),
