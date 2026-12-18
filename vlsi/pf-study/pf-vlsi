@@ -10,6 +10,9 @@ config (written by pf.py). With no pfstudy keys this behaves exactly like the st
       Physical synthesis reads this floorplan instead of running Hammer's predict_floorplan.
   pfstudy.pre_generic_tcl / pfstudy.post_map_tcl: [<tcl file>, ...]
       Files sourced before syn_generic / after syn_map (used by the incremental-swap experiments).
+  pfstudy.par_swap_cells: {<library cell>: <replacement cell>, ...}
+      Place-and-route: right after init_design, swap every instance of a cell for another and mark the first
+      dont_use (sky130_fd_sc_hd__sedfxtp_4 has no legal location in this flow: Innovus IMPSP-270).
 """
 from typing import Any, List
 
@@ -66,6 +69,25 @@ read_def {x.get_setting("pfstudy.floorplan_def")}
     return True
 
 
+def pf_par_swap_cells(x: HammerTool) -> bool:
+    for old, new in sorted(_get(x, "pfstudy.par_swap_cells", {}).items()):
+        x.append(f'''
+set pf_insts [get_db insts -if {{.base_cell.name == {old}}}]
+puts "PFSTUDY: swap {old} -> {new} on [llength $pf_insts] instances"
+if {{[llength $pf_insts]}} {{
+    set_db eco_batch_mode true
+    set_db eco_refine_place false
+    foreach pf_i $pf_insts {{
+        if {{[catch {{eco_update_cell -insts [get_db $pf_i .name] -cells {new}}} pf_e]}} {{ puts "PFSTUDY: swap failed: $pf_e"; break }}
+    }}
+    set_db eco_batch_mode false
+}}
+set_dont_use [get_db lib_cells */{old}]
+puts "PFSTUDY: [llength [get_db insts -if {{.base_cell.name == {old}}}]] instances of {old} left"
+''')
+    return True
+
+
 class PFDriver(CLIDriver):
     def get_extra_synthesis_hooks(self) -> List[HammerToolHookAction]:
         fp = [HammerTool.make_replacement_hook("predict_floorplan", pf_read_floorplan)] if self.pf_floorplan else []
@@ -76,7 +98,8 @@ class PFDriver(CLIDriver):
         ]
 
     def get_extra_par_hooks(self) -> List[HammerToolHookAction]:
-        return [HammerTool.make_removal_hook("place_bumps")]
+        return [HammerTool.make_removal_hook("place_bumps"),
+                HammerTool.make_post_insertion_hook("init_design", pf_par_swap_cells)]
 
 
     # Hooks are built before the tool object exists, so this one switch is read from the environment (pf.py sets it).

@@ -133,6 +133,11 @@ def auto_floorplan(edir, top, inst, fp, rd, rec, def_out=None):
     std = fp["std_area_mm2"] if "std_area_mm2" in fp else std_area_mm2(fp["from_run"])
     cmd = ["/usr/bin/python3", "-I", f"{HERE}/floorplan.py", edir, "--top", top, "--inst", inst, "--std-area-mm2", str(std),
            "--util", str(fp.get("util", 0.45)), "--style", fp.get("style", "band"), "--stats"] + (["--def", def_out] if def_out else [])
+    if fp.get("style") == "cluster":     # macros grouped by module: needs the synthesis run's hierarchical area report
+        r = read_json(f"{RUNS}/{fp['from_run']}/run.json") or {}
+        cmd += ["--area-rpt", f"{r.get('tool_dir') or RUNS + '/' + fp['from_run'] + '/syn-rundir'}/reports/final_area.rpt",
+                "--order", ",".join(fp.get("order", [])), "--flip", ",".join(fp.get("flip", [])),
+                "--cluster-frac", str(fp.get("cluster_frac", 0.12))]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         return None, f"floorplan: {r.stderr.strip()[-300:]}"
