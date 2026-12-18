@@ -10,7 +10,7 @@ config (written by pf.py). With no pfstudy keys this behaves exactly like the st
       Physical synthesis reads this floorplan instead of running Hammer's predict_floorplan.
   pfstudy.pre_generic_tcl / pfstudy.post_map_tcl: [<tcl file>, ...]
       Files sourced before syn_generic / after syn_map (used by the incremental-swap experiments).
-  pfstudy.par_swap_cells: {<library cell>: <replacement cell>, ...}
+  pfstudy.par_swap_cells: [[<library cell>, <replacement cell>], ...]   (a list: Hammer flattens dict settings)
       Place-and-route: right after init_design, swap every instance of a cell for another and mark the first
       dont_use (sky130_fd_sc_hd__sedfxtp_4 has no legal location in this flow: Innovus IMPSP-270).
 """
@@ -70,7 +70,7 @@ read_def {x.get_setting("pfstudy.floorplan_def")}
 
 
 def pf_par_swap_cells(x: HammerTool) -> bool:
-    for old, new in sorted(_get(x, "pfstudy.par_swap_cells", {}).items()):
+    for old, new in _get(x, "pfstudy.par_swap_cells", []):
         x.append(f'''
 set pf_insts [get_db insts -if {{.base_cell.name == {old}}}]
 puts "PFSTUDY: swap {old} -> {new} on [llength $pf_insts] instances"
