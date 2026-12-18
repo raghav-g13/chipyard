@@ -42,6 +42,8 @@ def main():
     ap.add_argument("--std-area-mm2", type=float, required=True, help="standard-cell area to leave room for")
     ap.add_argument("--util", type=float, default=0.45, help="target standard-cell utilization of their band")
     ap.add_argument("--channel", type=float, default=30.0, help="routing channel between macros and rows, um")
+    ap.add_argument("--style", choices=["band", "interleave"], default="band",
+                    help="band: one standard-cell band under the macro rows; interleave: that area spread between the rows")
     ap.add_argument("--stats", action="store_true", help="print a summary to stderr")
     ap.add_argument("--def", dest="def_out", help="also write the floorplan as DEF (die, rows, fixed macros) for Genus read_def")
     a = ap.parse_args()
@@ -62,18 +64,29 @@ def main():
     usable = width - MARGIN["left"] - MARGIN["right"]
     std_h = snap_up(std_band_area / usable, SITE_H)
 
-    out, y = [], snap_up(MARGIN["bottom"] + std_h + ch, SITE_H)
     # core macros first (closest to the standard cells); within a group, tallest first so rows are tight
     order = sorted(macros, key=lambda m: (not m["core"], -m["h"], -m["w"], m["path"]))
-    x, row_h = snap_up(MARGIN["left"] + ch, SITE_W), 0.0
+    x0 = snap_up(MARGIN["left"] + ch, SITE_W)
+    rows, cur, x = [], [], x0
     for m in order:
-        if x + m["w"] + ch > width - MARGIN["right"] and row_h > 0:
-            y = snap_up(y + row_h + ch, SITE_H)
-            x, row_h = snap_up(MARGIN["left"] + ch, SITE_W), 0.0
-        out.append({"path": m["path"], "type": "hardmacro", "x": x, "y": y, "orientation": "r0", "master": m["macro"]})
+        if x + m["w"] + ch > width - MARGIN["right"] and cur:
+            rows.append(cur)
+            cur, x = [], x0
+        cur.append((m, x))
         x = snap_up(x + m["w"] + ch, SITE_W)
-        row_h = max(row_h, m["h"])
-    height = snap_up(y + row_h + ch + MARGIN["top"], SITE_H)
+    if cur:
+        rows.append(cur)
+    # band: one standard-cell band under all macro rows. interleave: the same area split evenly below, between and
+    # above the rows, so each row's logic can sit next to it and its nets need not cross the other rows over macros
+    # (macros block met1 and met2, which leaves met3 and met4 for every net that crosses a row).
+    band = a.style == "band"
+    gap = ch if band else snap_up(ch + std_h / (len(rows) + 1), SITE_H)
+    out, y = [], snap_up(MARGIN["bottom"] + (std_h + ch if band else gap), SITE_H)
+    for row in rows:
+        for m, x in row:
+            out.append({"path": m["path"], "type": "hardmacro", "x": x, "y": y, "orientation": "r0", "master": m["macro"]})
+        y = snap_up(y + max(m["h"] for m, _ in row) + gap, SITE_H)
+    height = snap_up(y + MARGIN["top"], SITE_H)
     top = {"path": a.top, "type": "toplevel", "x": 0, "y": 0, "width": width, "height": height, "margins": MARGIN}
     json.dump([top] + out, sys.stdout, indent=1)
     if a.def_out:
@@ -93,7 +106,7 @@ def main():
     if a.stats:
         print(f"{a.config} {a.top}: die {width:.0f} x {height:.0f} um = {width * height / 1e6:.1f} mm2; {len(macros)} macros "
               f"{sum(m['w'] * m['h'] for m in macros) / 1e6:.1f} mm2; standard-cell band {std_h:.0f} um tall for {a.std_area_mm2} mm2 "
-              f"at {a.util:.0%}", file=sys.stderr)
+              f"at {a.util:.0%}; {len(rows)} macro rows, style {a.style}, row gap {gap:.0f} um", file=sys.stderr)
 
 
 if __name__ == "__main__":
